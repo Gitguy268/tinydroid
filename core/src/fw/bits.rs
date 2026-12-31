@@ -1,4 +1,5 @@
 //! Natives of which a device without the hardware needs only a little: they say what there is not.
+use std::collections::VecDeque;
 use crate::heap::*;
 use crate::natives::io::{errno, fd_int, inet, wake_io};
 use crate::vfs::*;
@@ -100,9 +101,121 @@ pub fn register(n: &mut Nats) {
     for s in ["nativeClassInit", "nativeGetSensorAtIndex", "nativeGetDynamicSensors", "nativeIsDataInjectionEnabled", "nativeDestroyDirectChannel"] { n.n(s, |_, _| Ok(0)); }
     n.n("nativeCreate", |_, _| Ok(1));
 
-    // no microphone: how much room a recording would need can be told, making one fails as when the microphone is taken
+    // microphone: a page may send its PCM; otherwise a quiet room with a very low 440 Hz tone and a little noise
     n.class("Landroid/media/AudioRecord;");
     n.n("native_get_min_buff_size", |_, a| { let b = match a.i(2) { 3 => 1, 2 => 2, 4 => 4, _ => return Ok(-2i32 as u32 as u64) }; if !(4000..=192_000).contains(&a.i(0)) { return Ok(-2i32 as u32 as u64); } Ok(((a.i(0) / 25).max(256) * a.i(1).max(1) * b) as u64) });
-    n.n("native_setup", |_, _| Ok(-20i32 as u32 as u64));
-    for s in ["native_finalize", "native_release", "native_stop"] { n.n(s, |_, _| Ok(0)); }
+    n.n("native_setup", |vm, a| {
+        let arr = a.r(3);
+        let rate = if arr != 0 { vm.heap.r32(arr, 8) as i32 } else { 0 };
+        let mask = a.i(4) as u32;
+        if rate >= 4000 && rate <= 192_000 { vm.ext.fw.mic.rate = rate; }
+        vm.ext.fw.mic.channels = if mask == 0 { 1 } else { mask.count_ones().max(1) as i32 };
+        vm.ext.fw.mic.fmt = a.i(6);
+        vm.ext.fw.mic.pos = 0;
+        let sess = a.r(8);
+        if sess != 0 { vm.heap.w32(sess, 8, 1); }
+        Ok(0)
+    });
+    n.n("native_start", |vm, _| { let m = &mut vm.ext.fw.mic; m.pos = 0; m.live.clear(); m.live_at = 0.; m.next = 0; m.on = true; vm.ext.fw.cmds.push("mic 1".into()); Ok(0) });
+    n.n("native_stop", |vm, _| { if vm.ext.fw.mic.on { vm.ext.fw.mic.on = false; vm.ext.fw.cmds.push("mic 0".into()); } Ok(0) });
+    for s in ["native_release", "native_finalize"] { n.n(s, |vm, _| { if vm.ext.fw.mic.on { vm.ext.fw.mic.on = false; vm.ext.fw.cmds.push("mic 0".into()); } Ok(0) }); }
+    n.n("native_read_in_byte_array", |vm, a| { let n = a.i(3).max(0) as u32; let ch = vm.ext.fw.mic.channels.max(1) as usize; let bps = if vm.ext.fw.mic.fmt == 3 { 1 } else { 2 }; mic_wait(vm, n as usize / (ch * bps))?; let off = a.u(2); let buf = vm.cut(a.r(1), off, n)?; fill_mic_bytes(vm, buf); Ok(n as u64) });
+    n.n("native_read_in_short_array", |vm, a| { let n = a.i(3).max(0) as u32; let ch = vm.ext.fw.mic.channels.max(1) as usize; mic_wait(vm, n as usize / ch)?; let arr = a.r(1); let off = a.u(2); for i in 0..n { let s = mic_sample(vm); vm.heap.w16(arr, 8 + (off + i) * 2, s as u16); } Ok(n as u64) });
+    n.n("native_read_in_float_array", |vm, a| { let n = a.i(3).max(0) as u32; let ch = vm.ext.fw.mic.channels.max(1) as usize; mic_wait(vm, n as usize / ch)?; let arr = a.r(1); let off = a.u(2); for i in 0..n { let f = mic_float(vm); vm.heap.w32(arr, 8 + (off + i) * 4, f.to_bits()); } Ok(n as u64) });
+    n.n("native_read_in_direct_buffer", |vm, a| { let n = a.i(2).max(0) as usize; if n == 0 || a.r(1) == 0 { return Ok(0); } let ch = vm.ext.fw.mic.channels.max(1) as usize; let bps = if vm.ext.fw.mic.fmt == 3 { 1 } else { 2 }; mic_wait(vm, n / (ch * bps))?; let p = crate::fw::buf_at(vm, a.r(1)); let b = unsafe { std::slice::from_raw_parts_mut(p, n) }; fill_mic_bytes(vm, b); Ok(n as u64) });
+    for s in ["native_get_buffer_size_in_frames", "native_set_marker_pos", "native_get_marker_pos", "native_set_pos_update_period", "native_get_pos_update_period", "native_get_timestamp", "native_setInputDevice", "native_getRoutedDeviceId", "native_enableDeviceCallback", "native_disableDeviceCallback", "native_get_active_microphones", "native_getPortId"] { n.n(s, |_, _| Ok(0)); }
+}
+
+/// The microphone: rate and channels of the current recording, where the waveform is, and what a page sent.
+#[derive(Default)]
+pub struct Mic { pub rate: i32, pub channels: i32, pub fmt: i32, pub pos: u64, live: VecDeque<i16>, live_at: f64, last: f32, pub on: bool, next: u64 }
+/// Browser microphone input is 48 kHz mono 16-bit little-endian.
+pub const MIC_RATE: i32 = 48_000;
+impl Mic {
+    /// Take what a page sent; only a little is kept, so that what was said long ago is not heard now.
+    fn say(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks_exact(2) { self.live.push_back(i16::from_le_bytes([c[0], c[1]])); }
+        while self.live.len() > 4800 { self.live.pop_front(); self.live_at = (self.live_at - 1.).max(0.); } // 100 ms
+    }
+    /// The next sample: from the page if it is there and resampled, otherwise a quiet room.
+    fn sample(&mut self) -> f32 {
+        let rate = if self.rate > 0 { self.rate as f32 } else { MIC_RATE as f32 };
+        let ch = self.channels.max(1) as u64;
+        let frame = self.pos / ch;
+        let first = self.pos % ch == 0;
+        self.pos = self.pos.wrapping_add(1);
+        if first {
+            let mut real = false;
+            if !self.live.is_empty() {
+                let n = self.live.len();
+                let at = self.live_at;
+                if at < n as f64 {
+                    let i = at as usize;
+                    let a = self.live[i] as f32;
+                    let b = if i + 1 < n { self.live[i + 1] as f32 } else { a };
+                    self.last = (a + (b - a) * (at - i as f64) as f32) / 32768.;
+                    self.live_at = at + MIC_RATE as f64 / rate as f64;
+                    let k = self.live_at.floor() as usize;
+                    if k > 0 { let k = k.min(n); for _ in 0..k { self.live.pop_front(); } self.live_at -= k as f64; }
+                    real = true;
+                }
+            }
+            if !real {
+                let t = frame as f32 / rate;
+                let noise = (((frame.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) as i16) as f32 / 32768.) * 0.002;
+                let tone = (t * 440. * std::f32::consts::TAU).sin() * 0.006;
+                self.last = (tone + noise).clamp(-1., 1.);
+            }
+        }
+        self.last
+    }
+}
+/// A piece of the microphone that a page sent: 48 kHz mono 16-bit little-endian.
+pub fn microphone(vm: &mut Vm, bytes: &[u8]) { vm.ext.fw.mic.say(bytes); }
+/// The browser microphone if it is there; otherwise a quiet room with a very low 440 Hz tone and a little noise.
+pub fn mic_float(vm: &mut Vm) -> f32 { vm.ext.fw.mic.sample() }
+/// Wait until the app has asked for as many frames as a real microphone would have taken by now.
+fn mic_wait(vm: &mut Vm, frames: usize) -> Result<(), Trap> {
+    if frames == 0 { return Ok(()); }
+    let rate = if vm.ext.fw.mic.rate > 0 { vm.ext.fw.mic.rate as u64 } else { MIC_RATE as u64 };
+    let now = vm.host.now();
+    let at = {
+        let m = &mut vm.ext.fw.mic;
+        if m.next == 0 { m.next = now; }
+        if now < m.next { Some(m.next) } else { m.next = now + frames as u64 * 1_000_000_000 / rate; None }
+    };
+    if let Some(at) = at { vm.t().wake_at = at; return Err(Trap::Block(Wait::Sleep)); }
+    Ok(())
+}
+fn mic_sample(vm: &mut Vm) -> i16 { (mic_float(vm) * 32767.).round() as i16 }
+fn fill_mic_bytes(vm: &mut Vm, b: &mut [u8]) {
+    let f = vm.ext.fw.mic.fmt;
+    if f == 3 { // ENCODING_PCM_8BIT: unsigned 8 bit
+        for x in b.iter_mut() { *x = ((mic_float(vm) * 127.) + 128.).clamp(0., 255.) as u8; }
+    } else {
+        for x in b.chunks_exact_mut(2) { let s = mic_sample(vm); x.copy_from_slice(&s.to_le_bytes()); }
+        if b.len() & 1 != 0 { b[b.len() - 1] = 128; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pcm(v: &[i16]) -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() }
+    #[test]
+    fn microphone_comes_from_the_page_or_falls_back() {
+        let mut m = Mic::default();
+        assert_eq!(m.sample(), 0.);
+        assert!(m.sample() != 0. && m.sample().abs() <= 0.01);
+        // what a page sends is heard, also as stereo and at another rate
+        let mut m = Mic { rate: 48000, channels: 1, ..Default::default() };
+        m.say(&pcm(&[16384; 100]));
+        assert!((m.sample() - 0.5).abs() < 0.01);
+        let mut s = Mic { rate: 48000, channels: 2, ..Default::default() };
+        s.say(&pcm(&[3276, 3276]));
+        assert_eq!(s.sample(), s.sample());
+        let mut r = Mic { rate: 16000, channels: 1, ..Default::default() };
+        r.say(&pcm(&[8192; 100]));
+        for _ in 0..10 { assert!((r.sample() - 0.25).abs() < 0.01); }
+    }
 }

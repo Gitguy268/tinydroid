@@ -22,12 +22,38 @@ const hear = d => {   // 48 kHz, left and right in turn; pieces follow each othe
   if (heard < t + .01) heard = t + .06; else if (heard > t + .4) return;
   const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(heard); heard += n / 48000;
 };
+let mic, msrc, mnode;
+// the app opened its microphone: ask this browser for it and pass its PCM (48 kHz mono) on
+async function micOn() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  if (!mic) try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    mic = s;
+    if (!ac) { ac = new AudioContext({ sampleRate: 48000 }); say('sound'); }
+    if (ac.state === 'suspended') ac.resume();
+    msrc = ac.createMediaStreamSource(s);
+    mnode = ac.createScriptProcessor(2048, 1, 1);
+    msrc.connect(mnode);
+    mnode.connect(ac.destination);
+    mnode.onaudioprocess = e => {
+      if (ws.readyState !== 1) return;
+      const f = e.inputBuffer.getChannelData(0), b = new Int16Array(f.length);
+      for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); b[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+      ws.send(b.buffer);
+    };
+  } catch (e) { mic = null; }
+}
+function micOff() {
+  if (mic) { for (const t of mic.getTracks()) t.stop(); mic = null; }
+  if (msrc) { try { msrc.disconnect(); } catch (_) {} msrc = null; }
+  if (mnode) { try { mnode.disconnect(); } catch (_) {} mnode = null; }
+}
 function open() {
-  ws = new WebSocket('ws://' + location.host + '/ws'); ws.binaryType = 'arraybuffer'; ws.onopen = () => { if (ac) say('sound'); resetPad(); resumePad(); };
-  ws.onclose = () => { resetPad(); $('m').textContent = `[[Disconnected, trying again]]`; setTimeout(open, 400); };
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'); ws.binaryType = 'arraybuffer'; ws.onopen = () => { if (ac) say('sound'); resetPad(); resumePad(); };
+  ws.onclose = () => { micOff(); resetPad(); $('m').textContent = `[[Disconnected, trying again]]`; setTimeout(open, 400); };
   ws.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('url http') && confirm(`[[An app wants to open this page in the browser:]]\n\n` + e.data.slice(4, 304))) window.open(e.data.slice(4), '_blank', 'noopener'); });
   ws.onmessage = e => {
-    if (typeof e.data === 'string') { const [k, ...r] = e.data.split(' '), v = r.join(' '); if (k === 'mem') $('m').textContent = v; else if (k === 'fps') $('f').value = v; else if (k === 'language') location.reload(); else if (k === 'more') more && more(); else if (k === 'typing') { typing = v === '1'; half = false; $('t').value = last = ''; $('t').blur(); (typing ? $('t') : c).focus(); } else if (k === 'caret') place(v.split(' ').map(Number)); else if (k === 'keyboard' && v === '1') { $('t').value = last = ''; $('t').focus(); } else if (k === 'keyboard' && !typing) c.focus(); return; }
+    if (typeof e.data === 'string') { const [k, ...r] = e.data.split(' '), v = r.join(' '); if (k === 'mem') $('m').textContent = v; else if (k === 'fps') $('f').value = v; else if (k === 'language') location.reload(); else if (k === 'more') more && more(); else if (k === 'typing') { typing = v === '1'; half = false; $('t').value = last = ''; $('t').blur(); (typing ? $('t') : c).focus(); } else if (k === 'caret') place(v.split(' ').map(Number)); else if (k === 'keyboard' && v === '1') { $('t').value = last = ''; $('t').focus(); } else if (k === 'keyboard' && !typing) c.focus(); else if (k === 'mic') { if (v === '1') micOn(); else micOff(); } return; }
     // u16 screen w, h, then x, y, w, h of the changed part; rows of runs (count, colour)
     if (!new Uint16Array(e.data, 0, 1)[0]) return hear(new Int16Array(e.data, 4));
     const h = new Uint16Array(e.data, 0, 6), d = new Uint32Array(e.data, 12), [W, H, x, y, w, n] = h;
