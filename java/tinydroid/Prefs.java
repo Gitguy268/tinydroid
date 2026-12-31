@@ -181,7 +181,7 @@ public final class Prefs {
      *  because it looks at the clock for everything that moves, nothing gets faster. */
     static int hz() { int n = Sys.display()[3]; return n > 60 && unity ? 60 : n; }
     /** A game gets an even beat, unless somebody has chosen another one. */
-    static void start() { int n = fps() == 0 && playing ? 60 : fps(); Sys.pulse(n, meter(), playing); Sys.host("fps " + n); }
+    static void start() { int n = fps() == 0 && playing ? android.os.SystemProperties.getInt("tinydroid.hz", 60) : fps(); Sys.pulse(n, meter(), playing); Sys.host("fps " + n); }
     private static void apply() {
         start();
         // it keeps the time between two pictures of the moment it was made

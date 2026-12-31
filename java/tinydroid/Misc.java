@@ -154,7 +154,7 @@ public final class Misc {
             Parcel p = Parcel.obtain();
             try { c.writeToParcel(p, 0); p.setDataPosition(0); return ClipData.CREATOR.createFromParcel(p); } finally { p.recycle(); }
         }
-        private void set(ClipData c) { ClipData n = copy(c); CharSequence t = text(n); byte[] b = t == null ? null : t.toString().getBytes(); synchronized (this) { d = n; known = true; if (b == null) F.delete(); else Apps.write(F, b); } for (IOnPrimaryClipChangedListener l : ears) try { l.dispatchPrimaryClipChanged(); } catch (RemoteException e) { } }
+        private void set(ClipData c) { ClipData n = copy(c); CharSequence t = text(n); byte[] b = t == null ? null : t.toString().getBytes(); synchronized (this) { d = n; known = true; if (b == null) F.delete(); else Apps.write(F, b); } if (t != null && t.length() > 0 && t.length() < 1 << 20) Sys.host("copied " + t); for (IOnPrimaryClipChangedListener l : ears) try { l.dispatchPrimaryClipChanged(); } catch (RemoteException e) { } }
         public void setPrimaryClip(ClipData c, String p, int u) { set(c); }
         public void clearPrimaryClip(String p, int u) { set(null); }
         public ClipData getPrimaryClip(String p, int u) { return copy(clip()); }

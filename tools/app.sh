@@ -7,9 +7,11 @@ cd "$(dirname "$0")/.."; I=${1:-image}; A=${2:-target/Tinydroid.app}; C=$A/Conte
 export MACOSX_DEPLOYMENT_TARGET=12.0
 # (messages about faults name the file, but not where the libraries lie on the computer that builds, which has the name of somebody in it)
 cargo build --release -p tinydroid --no-default-features --config "target.$(rustc -vV | sed -n 's/^host: //p').rustflags=['--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo','--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=/rust']"
-rm -rf "$A"; mkdir -p "$C/MacOS" "$C/Helpers" "$C/Resources"
+rm -rf "$A"; mkdir -p "$C/MacOS" "$C/Helpers" "$C/Resources" "$C/Frameworks"
 xcrun swiftc -O -target "$(uname -m)-apple-macos$MACOSX_DEPLOYMENT_TARGET" host/mac/Tinydroid.swift -o "$C/MacOS/Tinydroid"
 "$C/MacOS/Tinydroid" --test > /dev/null
+# the graphics card
+tools/angle.sh "$(uname -m)" "$C/Frameworks"
 # (not beside the other one: for the file system of a Mac they have the same name)
 cp target/release/tinydroid "$C/Helpers/"; cp LICENSE NOTICE "$C/Resources/"
 sed "s/VERSION/$(sed -n 's/^version = "\(.*\)"/\1/p' host/Cargo.toml | head -1)/" host/mac/Info.plist > "$C/Info.plist"; plutil -lint -s "$C/Info.plist"
@@ -24,7 +26,7 @@ if [ -n "$I" ]; then
     # a signature takes no links that begin at the root: they become relative ones to the same place
     (cd "$C/Resources/image" && find . -type l | while read -r l; do t=$(readlink "$l"); case $t in /*) d=${l#./}; u=; while [ "$d" != "${d#*/}" ]; do d=${d#*/}; u=../$u; done; ln -sfn "$u${t#/}" "$l";; esac; done)
 fi
-codesign --force --sign - "$C/Helpers/tinydroid"; codesign --force --sign - "$A"
+codesign --force --sign - "$C"/Frameworks/*.dylib "$C/Helpers/tinydroid"; codesign --force --sign - "$A"
 codesign --verify --strict "$A"
 du -sh "$A"
 [ -n "$I" ] || echo "There is no system image in it. See docs/building.md"

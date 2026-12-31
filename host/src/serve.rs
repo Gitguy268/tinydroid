@@ -170,7 +170,7 @@ impl Front for Serve {
     fn keep(&mut self) -> Option<String> { let f = |s: Sock| { crate::os::inherit(s); s.to_string() }; let mut s = f(raw(&self.l)); if let Some(c) = &self.c { if c.up && c.out.is_empty() { s += &format!(",{},{}", f(raw(&c.s)), c.sound as i32); if c.app { s += ",app"; } } } Some(s) }
     fn opened(&mut self) -> Option<String> { self.open.take() }
     /// The app can ask for a file, a page cannot.
-    fn pick(&mut self) -> bool { match &mut self.c { Some(c) if c.app && c.up => { c.send(1, b"pick"); true } _ => false } }
+    fn pick(&mut self) -> bool { match &mut self.c { Some(c) if c.app && c.up => { c.send(1, b"pick"); c.flow() } _ => false } }
     fn closing(&mut self) -> bool { std::mem::take(&mut self.close) }
     fn turned(&mut self, w: i32, h: i32) { self.size = (w, h); }
     /// Sleep until something happens on a socket, at most `ns`.
@@ -288,9 +288,9 @@ mod tests {
         let mut page = l.accept().unwrap().0;
         assert!(!s.pick(), "a page");
         let p = std::env::temp_dir().join(format!("tinydroid-frame-{}", std::process::id()));
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).unwrap().set_len(16 << 20).unwrap();
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).unwrap().set_len(crate::os::frame::SIZE).unwrap();
         std::env::set_var("TINYDROID_FRAME", &p);
-        s.c.as_mut().unwrap().frame = crate::os::frame::Frame::open();
+        s.c.as_mut().unwrap().app();
         std::env::remove_var("TINYDROID_FRAME");
         std::fs::remove_file(&p).unwrap();
         assert!(s.pick(), "the window");

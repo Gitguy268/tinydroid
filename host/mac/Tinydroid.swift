@@ -2,10 +2,13 @@
 // in a browser does; only the pixels go through memory that both have (../src/mac/frame.rs). tools/app.sh builds it.
 import AppKit
 import AVFoundation
+import GameController
+import IOSurface
 import UniformTypeIdentifiers
 
 let packages = ["apk", "xapk", "apks", "apkm", "apk+"]
-let frameSize = 16 << 20
+/// As much as the biggest device has, 16 million pixels. Only what is written there takes memory
+let frameSize = 64 << 20
 
 /// What Android calls a key that has no text (android.view.KeyEvent), by its place on the keyboard
 let special: [UInt16: Int] = [51: 67, 36: 66, 76: 66, 48: 61, 53: 4, 126: 19, 125: 20, 123: 21, 124: 22, 117: 112, 115: 122, 119: 123, 116: 92, 121: 93]
@@ -28,8 +31,52 @@ func port(in log: String) -> Int? {
     return Int(rest[..<end])
 }
 
+/// The part of a picture that is new, in pixels
+struct Part {
+    var l = Int.max, t = Int.max, r = 0, b = 0
+    mutating func add(_ p: Part) { l = min(l, p.l); t = min(t, p.t); r = max(r, p.r); b = max(b, p.b) }
+}
+/// What the device shows. The computer's own compositor reads the pixels out of sheets of memory that it shares with us (IOSurface), and scales them: nothing is drawn or converted here.
+/// While it may still look at one sheet, the next picture goes into another. The memory that the device writes always has the whole picture, so each sheet only has to catch up with what
+/// has changed since it was used last.
+final class Picture {
+    final class Sheet { let s: IOSurface; var old: Part; init(_ s: IOSurface, _ old: Part) { self.s = s; self.old = old } }
+    let layer = CALayer()
+    private(set) var w = 0, h = 0
+    private(set) var sheets: [Sheet] = []
+    private(set) var shown: Sheet?
+    private var last = 0
+    init() { layer.isOpaque = true; layer.contentsGravity = .resize; layer.magnificationFilter = .linear; layer.minificationFilter = .linear; layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()] }
+    /// u16 width and height of the screen, then x, y, width and height of the part that is new
+    func take(_ d: Data, from shared: UnsafeRawPointer?) -> Bool {
+        guard d.count == 12, let shared else { return false }
+        let v = d.withUnsafeBytes { $0.bindMemory(to: UInt16.self).map(Int.init) }, p = Part(l: v[2], t: v[3], r: v[2] + v[4], b: v[3] + v[5])
+        guard v[0] > 0, v[1] > 0, v[0] * v[1] * 4 <= frameSize, p.l < p.r, p.t < p.b, p.r <= v[0], p.b <= v[1] else { return false }
+        if v[0] != w || v[1] != h { (w, h) = (v[0], v[1]); sheets = [] }
+        for s in sheets { s.old.add(p) }
+        let free = sheets.first { $0 !== shown && !$0.s.isInUse } ?? (sheets.count < 3 ? new() : sheets.first { $0 !== shown })
+        guard let to = free else { return false }
+        to.s.lock(options: [], seed: nil)
+        let row = to.s.bytesPerRow, n = (to.old.r - to.old.l) * 4
+        for y in to.old.t..<to.old.b { memcpy(to.s.baseAddress + y * row + to.old.l * 4, shared + (y * w + to.old.l) * 4, n) }
+        to.s.unlock(options: [], seed: nil)
+        to.old = Part(); shown = to
+        layer.contents = to.s
+        last += 1
+        // nothing moves any more: one sheet is enough
+        let now = last
+        if sheets.count > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in if let s = self, s.last == now, let one = s.shown { s.sheets = [one] } } }
+        return true
+    }
+    private func new() -> Sheet? {
+        guard let s = IOSurface(properties: [.width: w, .height: h, .bytesPerElement: 4, .pixelFormat: 0x52474241 /* RGBA */]) else { return nil }
+        if let c = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() { IOSurfaceSetValue(unsafeBitCast(s, to: IOSurfaceRef.self), "IOSurfaceColorSpace" as CFString, c) }
+        let k = Sheet(s, Part(l: 0, t: 0, r: w, b: h)); sheets.append(k); return k
+    }
+}
+
 final class Screen: NSView, NSTextInputClient {
-    var bitmap: NSBitmapImageRep?
+    let picture = Picture()
     var shared: UnsafeRawPointer?
     var say: (String) -> Void = { _ in }
     var dropped: ([URL]) -> Void = { _ in }
@@ -42,7 +89,11 @@ final class Screen: NSView, NSTextInputClient {
     private var held: [UInt16: Int] = [:]
     private var pressed = false
 
-    override init(frame: NSRect) { super.init(frame: frame); registerForDraggedTypes([.fileURL]) }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let back = CALayer(); back.backgroundColor = .black; back.addSublayer(picture.layer); layer = back; wantsLayer = true
+        registerForDraggedTypes([.fileURL])
+    }
     required init?(coder: NSCoder) { fatalError() }
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
@@ -52,58 +103,25 @@ final class Screen: NSView, NSTextInputClient {
 
     /// Where the picture is: as big as it fits
     var area: NSRect {
-        guard let b = bitmap else { return .zero }
-        let k = min(bounds.width / b.size.width, bounds.height / b.size.height), w = b.size.width * k, h = b.size.height * k
+        guard picture.w > 0 else { return .zero }
+        let k = min(bounds.width / CGFloat(picture.w), bounds.height / CGFloat(picture.h)), w = CGFloat(picture.w) * k, h = CGFloat(picture.h) * k
         return NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
     }
-    override func draw(_ rect: NSRect) {
-        NSColor.black.setFill()
-        rect.fill()
-        bitmap?.draw(in: area, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
-    }
-    /// u16 width and height of the screen, then x, y, width and height of the part that is new. Its pixels are in the shared memory, or follow as rows of runs (count, colour).
-    func picture(_ d: Data) -> Bool {
-        guard d.count >= 12, d.count % 4 == 0 else { return false }
-        return d.withUnsafeBytes { raw in
-            let h = raw.bindMemory(to: UInt16.self).prefix(6).map(Int.init), (w, height, x, y, width, rows) = (h[0], h[1], h[2], h[3], h[4], h[5])
-            guard w > 0, height > 0, w * height <= 16777216, x + width <= w, y + rows <= height else { return false }
-            if bitmap?.pixelsWide != w || bitmap?.pixelsHigh != height {
-                bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32)
-                guard let p = bitmap?.bitmapData else { return false }
-                memset(p, 0, w * height * 4)
-                resized(NSSize(width: w, height: height))
-            }
-            guard let pixels = bitmap?.bitmapData else { return false }
-            if d.count == 12 && width > 0 && rows > 0 {
-                guard let shared, w * height * 4 <= frameSize else { return false }
-                // a copy, because the device goes on writing there after our "ok"
-                for r in y..<(y + rows) { memcpy(pixels + (r * w + x) * 4, shared + (r * w + x) * 4, width * 4) }
-                return true
-            }
-            let src = raw.bindMemory(to: UInt32.self)
-            var i = 3
-            for r in y..<(y + rows) {
-                var col = x
-                while col < x + width {
-                    guard i < src.count else { return false }
-                    let k = src[i], literal = k & 0x80000000 != 0, count = literal ? Int(k & 65535) : Int(k), words = literal ? count : 1
-                    i += 1
-                    guard count > 0, col + count <= x + width, i + words <= src.count else { return false }
-                    let to = pixels.advanced(by: 4 * (r * w + col))
-                    if literal { memcpy(to, src.baseAddress! + i, 4 * count) } else { memset_pattern4(to, src.baseAddress! + i, 4 * count) }
-                    col += count; i += words
-                }
-            }
-            return i == src.count
-        }
+    private func place() { CATransaction.begin(); CATransaction.setDisableActions(true); picture.layer.frame = area; CATransaction.commit() }
+    override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); place() }
+    func take(_ d: Data) -> Bool {
+        let was = (picture.w, picture.h)
+        guard picture.take(d, from: shared) else { return false }
+        if was != (picture.w, picture.h) { resized(NSSize(width: picture.w, height: picture.h)); place() }
+        return true
     }
 
     // fingers
 
     private func point(_ e: NSEvent) -> String? {
-        guard let b = bitmap, area.width > 0 else { return nil }
-        let p = convert(e.locationInWindow, from: nil), k = b.size.width / area.width
-        return "\(max(0, min(b.pixelsWide - 1, Int((p.x - area.minX) * k)))) \(max(0, min(b.pixelsHigh - 1, Int((p.y - area.minY) * k))))"
+        guard area.width > 0 else { return nil }
+        let p = convert(e.locationInWindow, from: nil), k = CGFloat(picture.w) / area.width
+        return "\(max(0, min(picture.w - 1, Int((p.x - area.minX) * k)))) \(max(0, min(picture.h - 1, Int((p.y - area.minY) * k))))"
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
@@ -143,6 +161,12 @@ final class Screen: NSView, NSTextInputClient {
     /// Somebody else gets the keys: nobody says any more that one of them comes up.
     func release() { for k in held.values { say("k 1 \(k) 0") }; held = [:] }
     override func resignFirstResponder() -> Bool { release(); return true }
+    /// What these keys do on a Mac, Ctrl and a letter do in Android.
+    private func control(_ letter: Character) { let k = Int(letter.asciiValue!) - 65 + 29; say("k 0 \(k) \(0x3000)"); say("k 1 \(k) \(0x3000)") }
+    @objc func copy(_ sender: Any?) { control("C") }
+    @objc func cut(_ sender: Any?) { control("X") }
+    override func selectAll(_ sender: Any?) { control("A") }
+    @objc func undo(_ sender: Any?) { control("Z") }
     @objc func paste(_ sender: Any?) { if let t = NSPasteboard.general.string(forType: .string), !t.isEmpty { say("x " + t.replacingOccurrences(of: "\r\n", with: "\n")) } }
 
     // text, also from input methods, dead keys and the panel with emoji
@@ -159,8 +183,8 @@ final class Screen: NSView, NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
     /// The list of words of an input method opens at the caret.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        guard let b = bitmap, let window else { return .zero }
-        let k = area.width / b.size.width, r = NSRect(x: area.minX + caret.minX * k, y: area.minY + caret.minY * k, width: max(1, caret.width * k), height: max(8, caret.height * k))
+        guard picture.w > 0, let window else { return .zero }
+        let k = area.width / CGFloat(picture.w), r = NSRect(x: area.minX + caret.minX * k, y: area.minY + caret.minY * k, width: max(1, caret.width * k), height: max(8, caret.height * k))
         return window.convertToScreen(convert(r, to: nil))
     }
     /// (what is a key for us never comes here, and for the others there is nothing to do, not even a beep)
@@ -186,6 +210,47 @@ func adbPort() -> Int? {
     }
 }
 
+/// A game controller, with the numbers that web/www/gamepad.js uses, too: 800 to 815 are the buttons in the order of the Standard Gamepad, the last four are the left stick, and 820 lets go
+/// of everything.
+final class Pad {
+    var say: (String) -> Void = { _ in }, front: () -> Bool = { true }
+    private var held = 0, blocked = true, now: GCController?
+    func start() {
+        let c = NotificationCenter.default
+        c.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] _ in self?.choose() }
+        c.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] n in if let s = self, n.object as? GCController === s.now { s.reset(); s.now = nil; s.choose() } }
+        choose()
+    }
+    /// The one that is there stays, even if another one comes.
+    private func choose() {
+        guard now == nil, let c = GCController.controllers().first(where: { $0.extendedGamepad != nil }), let g = c.extendedGamepad else { return }
+        now = c
+        g.valueChangedHandler = { [weak self] g, _ in self?.look(g) }
+    }
+    private func look(_ g: GCExtendedGamepad) {
+        guard front() else { return reset() }
+        let l: [GCControllerButtonInput?] = [g.buttonA, g.buttonB, g.buttonX, g.buttonY, g.leftShoulder, g.rightShoulder, g.leftTrigger, g.rightTrigger, g.buttonOptions, g.buttonMenu, g.leftThumbstickButton, g.rightThumbstickButton, g.dpad.up, g.dpad.down, g.dpad.left, g.dpad.right]
+        move(l.enumerated().reduce(0) { $0 | ($1.element?.isPressed == true ? 1 << $1.offset : 0) }, g.leftThumbstick.xAxis.value, g.leftThumbstick.yAxis.value)
+    }
+    /// `x` to the right and `y` upwards, from -1 to 1. The way back needs less, so that nothing flutters at the edge.
+    func move(_ buttons: Int, _ x: Float, _ y: Float) {
+        var bits = buttons
+        for (i, v) in [y, -y, -x, x].enumerated() where v >= (held & (1 << (16 + i)) != 0 ? 0.35 : 0.55) { bits |= 1 << (16 + i) }
+        // (what was down before the window came to the front belongs to somebody else)
+        if bits == 0 { blocked = false }
+        if blocked || bits == held { return }
+        for i in 0..<20 where (bits ^ held) & (1 << i) != 0 { say("k \(bits & (1 << i) != 0 ? 0 : 1) \(800 + i) 0") }
+        held = bits
+    }
+    func reset() { if held != 0 { say("k 1 820 0") }; held = 0; blocked = true }
+}
+
+/// Pixels and dots per inch of a device that stands on this monitor pixel by pixel, with a bar above it, so that it is as sharp as the monitor
+func size(high: CGFloat) -> (Int, Int, Int) { [(1440, 2560, 640), (1080, 1920, 480), (900, 1600, 400), (720, 1280, 320), (540, 960, 240)].first { CGFloat($0.1) <= high } ?? (360, 640, 160) }
+
+/// The size for the monitor that the window opens on, and how many pixels a point has there
+func fitting() -> (w: Int, h: Int, dpi: Int, scale: CGFloat) { let on = NSScreen.main, k = on?.backingScaleFactor ?? 1, s = size(high: ((on?.visibleFrame.height ?? 800) - 40) * k); return (s.0, s.1, s.2, k) }
+
 /// The process that is the device
 final class Device {
     let process = Process(), log: URL, frame: URL
@@ -204,10 +269,12 @@ final class Device {
         guard l >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         let out = FileHandle(fileDescriptor: l, closeOnDealloc: true)
         process.executableURL = program
-        process.arguments = ["--sys", image.path, "--data", storage.path, "--serve", "0", "--net"] + (more.contains("--adb") || more.contains("--no-adb") ? [] : adbPort().map { ["--adb", String($0)] } ?? []) + more
+        let s = fitting()
+        process.arguments = ["--sys", image.path, "--data", storage.path, "--serve", "0", "--net"] + (more.contains("--size") || more.contains("--tv") ? [] : ["--size", "\(s.w)x\(s.h)", "--dpi", "\(s.dpi)"]) + (more.contains("--adb") || more.contains("--no-adb") ? [] : adbPort().map { ["--adb", String($0)] } ?? []) + more
         process.standardInput = FileHandle.nullDevice; process.standardOutput = out; process.standardError = out
         var e = ProcessInfo.processInfo.environment
         e["TINYDROID_FRAME"] = frame.path
+        e["TINYDROID_HZ"] = String(NSScreen.main?.maximumFramesPerSecond ?? 60)
         // whoever starts an app in the Finder has no LANG
         if e["LC_ALL"] == nil && e["LANG"] == nil {
             let one = { (l: String) in let c = Locale(identifier: l); return [c.languageCode ?? "en", c.regionCode ?? Locale.current.regionCode].compactMap { $0 }.joined(separator: "_") }
@@ -254,7 +321,7 @@ final class Gifts {
 }
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDelegate {
-    let screen = Screen(frame: NSRect(x: 0, y: 0, width: 405, height: 720)), gifts = Gifts()
+    let screen = { let s = fitting(); return Screen(frame: NSRect(x: 0, y: 0, width: CGFloat(s.w) / s.scale, height: CGFloat(s.h) / s.scale)) }(), gifts = Gifts(), pad = Pad()
     var window: NSWindow!, device: Device?, socket: URLSessionWebSocketTask?, quitting = false, full = false
     let audio = AVAudioEngine(), player = AVAudioPlayerNode(), format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
     var queued = 0, heard = Date.distantPast
@@ -264,13 +331,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
     func applicationDidFinishLaunching(_ n: Notification) {
         window = NSWindow(contentRect: screen.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Tinydroid"; window.contentView = screen; window.delegate = self; window.isReleasedWhenClosed = false; window.collectionBehavior = .fullScreenPrimary
-        window.center(); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(screen)
+        window.center(); window.setFrameAutosaveName("Device"); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(screen)
         screen.say = { [weak self] in self?.say($0) }
         screen.dropped = { [weak self] in self?.gifts.add($0) }
         screen.resized = { [weak self] in self?.fit($0) }
         gifts.say = { [weak self] in self?.say($0) }
         gifts.give = { [weak self] in self?.socket?.send(.data($0)) { _ in } }
         gifts.problem = { [weak self] in self?.tell("The file was not copied", $0) }
+        pad.say = { [weak self] in self?.say($0) }
+        pad.front = { [weak self] in self?.window.isKeyWindow == true }
+        pad.start()
         audio.attach(player); audio.connect(player, to: audio.mainMixerNode, format: format)
         NSApp.activate(ignoringOtherApps: true)
         start()
@@ -325,7 +395,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
                 self.socket = nil; self.gifts.connected = false; self.gifts.stop()
                 return self.again(0.3)
             case .success(.data(let d)):
-                if d.count >= 4 && d[0] == 0 && d[1] == 0 { self.hear(d) } else { if self.screen.picture(d) { self.screen.needsDisplay = true } else { NSLog("a picture that makes no sense") }; self.say("ok") }
+                if d.count >= 4 && d[0] == 0 && d[1] == 0 { self.hear(d) } else { if !self.screen.take(d) { NSLog("a picture that makes no sense") }; self.say("ok") }
             case .success(.string(let t)): self.heard(t)
             default: break
             }
@@ -343,6 +413,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         case "caret": let n = v.split(separator: " ").compactMap { Double($0) }; if n.count == 4 { screen.caret = NSRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]) }
         case "full": if v.hasPrefix("1") != full { window.toggleFullScreen(nil) }
         case "pick": choose(nil)
+        case "copied": let c = NSPasteboard.general; c.clearContents(); c.setString(v, forType: .string)
         case "reveal": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: v)])
         case "url": if let u = URL(string: v), ["http", "https"].contains(u.scheme?.lowercased()), ask("An app wants to open this page in the browser", String(v.prefix(300)), "Open") { NSWorkspace.shared.open(u) }
         default: break
@@ -376,7 +447,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
     }
     func windowDidEnterFullScreen(_ n: Notification) { full = true }
     func windowDidExitFullScreen(_ n: Notification) { full = false }
-    func windowDidResignKey(_ n: Notification) { screen.release() }
+    func windowDidResignKey(_ n: Notification) { screen.release(); pad.reset() }
     func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     /// The device sees that the window is gone, lets the app in front save, and ends.
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
@@ -411,7 +482,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         func item(_ t: String, _ a: Selector, _ k: String, to: AnyObject? = nil, tag: Int = 0) -> NSMenuItem { let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.target = to; i.tag = tag; return i }
         add("Tinydroid", [item("About Tinydroid", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(), item("Hide Tinydroid", #selector(NSApplication.hide(_:)), "h"), .separator(), item("Quit Tinydroid", #selector(NSApplication.terminate(_:)), "q")])
         add("File", [item("Install App or Copy File…", #selector(choose), "o", to: self), item("Show Storage in Finder", #selector(storage), "", to: self), .separator(), item("Close", #selector(NSWindow.performClose(_:)), "w")])
-        add("Edit", [item("Paste", #selector(Screen.paste(_:)), "v")])
+        add("Edit", [item("Undo", #selector(Screen.undo(_:)), "z"), .separator(), item("Cut", #selector(Screen.cut(_:)), "x"), item("Copy", #selector(Screen.copy(_:)), "c"), item("Paste", #selector(Screen.paste(_:)), "v"), item("Select All", #selector(Screen.selectAll(_:)), "a")])
         add("Device", [item("Back", #selector(key), "[", to: self, tag: 4), item("Home", #selector(key), "1", to: self, tag: 3), item("Rotate", #selector(turn), "t", to: self), .separator(), item("Show Frames per Second", #selector(meter), "", to: self)])
         add("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f")])
         bar.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command, .control]
@@ -423,14 +494,22 @@ if CommandLine.arguments.contains("--test") {
     func check(_ ok: Bool, _ what: String) { if !ok { print("FAILED: \(what)"); exit(1) } }
     func packet(_ w: [UInt32]) -> Data { w.withUnsafeBytes { Data($0) } }
     let s = Screen(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-    check(s.picture(packet([0x10003, 0, 0x10003, 2, 0xff0000ff, 0x80000001, 0xff112233])) && s.bitmap!.bitmapData![8] == 0x33, "runs of pixels")
-    check(!s.picture(packet([0x10003, 0, 0x10003, 4, 0])) && !s.picture(packet([0x10003, 0, 0x10003, 0x80000003])), "runs that are too long")
-    check(s.area == NSRect(x: 0, y: 100, width: 600, height: 200), "where the picture is")
-    check(s.picture(packet([0x20002, 0, 0x20002, 0x80000002, 1, 2, 0x80000002, 3, 4])) && s.picture(packet([0x20002, 0x10001, 0x10001, 0x80000001, 9])), "a part of the picture")
-    check(s.bitmap!.bitmapData![12] == 9 && s.bitmap!.bitmapData![8] == 3, "only that part")
-    check(!s.picture(packet([0x20002, 0, 0x20002])), "no shared memory")
-    let m = UnsafeMutableRawPointer.allocate(byteCount: frameSize, alignment: 4096); memset(m, 7, 16); s.shared = UnsafeRawPointer(m)
-    check(s.picture(packet([0x20002, 0, 0x10001])) && s.bitmap!.bitmapData![0] == 7 && s.bitmap!.bitmapData![4] == 2, "shared memory")
+    func pixel(_ x: Int, _ y: Int) -> UInt32 { let t = s.picture.shown!.s; return (t.baseAddress + y * t.bytesPerRow + x * 4).load(as: UInt32.self) }
+    check(!s.take(packet([0x20002, 0, 0x20002])), "no shared memory")
+    let m = UnsafeMutableRawPointer.allocate(byteCount: frameSize, alignment: 4096), px = m.bindMemory(to: UInt32.self, capacity: 9); s.shared = UnsafeRawPointer(m)
+    for i in 0..<9 { px[i] = UInt32(i) }
+    check(!s.take(packet([0x10003, 1, 0x10003])) && !s.take(packet([0x10003, 0, 0x20003])) && !s.take(packet([0, 0, 0])) && !s.take(packet([0x10003, 0])), "parts that are not in the picture")
+    check(s.take(packet([0x20004, 0, 0x20004])) && pixel(3, 1) == 7 && pixel(0, 0) == 0, "a whole picture")
+    check(s.area == NSRect(x: 0, y: 50, width: 600, height: 300), "where the picture is")
+    // each one goes to another sheet, and that has to catch up with all that it has missed
+    px[0] = 70; check(s.take(packet([0x20004, 0, 0x10001])) && pixel(0, 0) == 70 && pixel(3, 1) == 7, "a part")
+    px[7] = 71; check(s.take(packet([0x20004, 0x10003, 0x10001])) && pixel(0, 0) == 70 && pixel(3, 1) == 71, "another part")
+    for i in 0..<9 { px[i % 8] = UInt32(100 + i); check(s.take(packet([0x20004, UInt32(i % 8 / 4) << 16 | UInt32(i % 4), 0x10001])), "many") }
+    check((0..<8).allSatisfy { pixel($0 % 4, $0 / 4) == px[$0] } && s.picture.sheets.count <= 3, "all parts are there in the end")
+    var pads: [String] = []; let pad = Pad(); pad.say = { pads.append($0) }
+    pad.move(1, 0, 0); check(pads == [], "a button that was down before"); pad.move(0, 0, 0); pad.move(1, 0, 0.6); check(pads == ["k 0 800 0", "k 0 816 0"], "a button and the stick: \(pads)")
+    pads = []; pad.move(0, 0, 0.4); check(pads == ["k 1 800 0"], "the stick is still up"); pad.reset(); check(pads.last == "k 1 820 0", "all of it is let go")
+    check(size(high: 2000) == (1080, 1920, 480) && size(high: 100) == (360, 640, 160), "how big the device is")
     check(port(in: "a\nhttp://localhost:80/\nhttp://localhost:4711/\nb") == 4711 && port(in: "http://localhost:47") == nil && port(in: "") == nil, "the port")
     check(keyCode(0, "a", writing: false) == 29 && keyCode(0, "a", writing: true) == nil && keyCode(36, "\r", writing: true) == 66 && keyCode(29, "à", writing: false) == 7 && keyCode(0, "ф", writing: false) == nil, "keys")
     var said: [String] = []; s.say = { said.append($0) }

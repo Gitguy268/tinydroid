@@ -13,9 +13,11 @@ pub fn open(big: bool) -> Result<Box<dyn Driver>, String> {
         #[cfg(target_os = "macos")]
         let (e, gl) = {
             if big { return Err("ANGLE requires OpenGL ES".into()); }
-            let dir = std::env::var_os("TINYDROID_ANGLE_DIR").ok_or("TINYDROID_ANGLE_DIR is unset")?;
+            // (Tinydroid.app has them beside the folder of this program)
+            let own = || std::env::current_exe().ok()?.parent()?.parent().map(|d| d.join("Frameworks")).filter(|d| d.join("libEGL.dylib").exists());
+            let dir = std::env::var_os("TINYDROID_ANGLE_DIR").map(std::path::PathBuf::from).or_else(own).ok_or("there is no ANGLE beside this program, and TINYDROID_ANGLE_DIR is not set")?;
             let load = |name: &str| {
-                let path = std::path::Path::new(&dir).join(name);
+                let path = dir.join(name);
                 let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
                 let lib = dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
                 if lib.is_null() { return Err(format!("cannot load {}", path.display())); }
