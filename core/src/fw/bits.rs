@@ -128,18 +128,20 @@ pub fn register(n: &mut Nats) {
 
 /// The microphone: rate and channels of the current recording, where the waveform is, and what a page sent.
 #[derive(Default)]
-pub struct Mic { pub rate: i32, pub channels: i32, pub fmt: i32, pub pos: u64, live: VecDeque<i16>, live_at: f64, last: f32, pub on: bool, next: u64 }
+pub struct Mic { pub rate: i32, pub channels: i32, pub fmt: i32, pub pos: u64, live: VecDeque<i16>, live_at: f64, last: f32, pub on: bool, next: u64, in_rate: i32 }
 /// Browser microphone input is 48 kHz mono 16-bit little-endian.
 pub const MIC_RATE: i32 = 48_000;
 impl Mic {
     /// Take what a page sent; only a little is kept, so that what was said long ago is not heard now.
     fn say(&mut self, bytes: &[u8]) {
         for c in bytes.chunks_exact(2) { self.live.push_back(i16::from_le_bytes([c[0], c[1]])); }
-        while self.live.len() > 4800 { self.live.pop_front(); self.live_at = (self.live_at - 1.).max(0.); } // 100 ms
+        while self.live.len() > 24000 { self.live.pop_front(); self.live_at = (self.live_at - 1.).max(0.); } // 500 ms
     }
     /// The next sample: from the page if it is there and resampled, otherwise a quiet room.
     fn sample(&mut self) -> f32 {
-        let rate = if self.rate > 0 { self.rate as f32 } else { MIC_RATE as f32 };
+        let rate = if self.rate > 0 { self.rate as f64 } else { MIC_RATE as f64 };
+        let in_rate = if self.in_rate > 0 { self.in_rate as f64 } else { MIC_RATE as f64 };
+        let step = in_rate / rate;
         let ch = self.channels.max(1) as u64;
         let frame = self.pos / ch;
         let first = self.pos % ch == 0;
@@ -149,19 +151,30 @@ impl Mic {
             if !self.live.is_empty() {
                 let n = self.live.len();
                 let at = self.live_at;
-                if at < n as f64 {
+                if step >= 1.5 {
+                    // take fewer samples: average the ones that fall in this moment, so that high tones do not fold down
+                    let i0 = at.floor() as usize;
+                    let hi = ((at + step).ceil() as usize).max(i0 + 1).min(n);
+                    if i0 < n {
+                        let sum: i32 = self.live.iter().skip(i0).take(hi - i0).map(|v| *v as i32).sum();
+                        self.last = sum as f32 / ((hi - i0) as f32 * 32768.);
+                        real = true;
+                    }
+                } else if at < n as f64 {
                     let i = at as usize;
                     let a = self.live[i] as f32;
                     let b = if i + 1 < n { self.live[i + 1] as f32 } else { a };
                     self.last = (a + (b - a) * (at - i as f64) as f32) / 32768.;
-                    self.live_at = at + MIC_RATE as f64 / rate as f64;
+                    real = true;
+                }
+                if real {
+                    self.live_at = at + step;
                     let k = self.live_at.floor() as usize;
                     if k > 0 { let k = k.min(n); for _ in 0..k { self.live.pop_front(); } self.live_at -= k as f64; }
-                    real = true;
                 }
             }
             if !real {
-                let t = frame as f32 / rate;
+                let t = frame as f32 / rate as f32;
                 let noise = (((frame.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) as i16) as f32 / 32768.) * 0.002;
                 let tone = (t * 440. * std::f32::consts::TAU).sin() * 0.006;
                 self.last = (tone + noise).clamp(-1., 1.);
@@ -170,8 +183,9 @@ impl Mic {
         self.last
     }
 }
-/// A piece of the microphone that a page sent: 48 kHz mono 16-bit little-endian.
+/// A piece of the microphone that a page sent: mono, 16-bit little-endian.
 pub fn microphone(vm: &mut Vm, bytes: &[u8]) { vm.ext.fw.mic.say(bytes); }
+pub fn microphone_rate(vm: &mut Vm, rate: i32) { if (4000..=192_000).contains(&rate) { vm.ext.fw.mic.in_rate = rate; } }
 /// The browser microphone if it is there; otherwise a quiet room with a very low 440 Hz tone and a little noise.
 pub fn mic_float(vm: &mut Vm) -> f32 { vm.ext.fw.mic.sample() }
 /// Wait until the app has asked for as many frames as a real microphone would have taken by now.

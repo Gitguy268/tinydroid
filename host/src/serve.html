@@ -28,10 +28,11 @@ let mic, msrc, mnode;
 async function micOn() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
   if (!mic) try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     mic = s;
     if (!ac) { ac = new AudioContext({ sampleRate: 48000 }); say('sound'); }
     if (ac.state === 'suspended') ac.resume();
+    say('micr ' + ac.sampleRate);
     msrc = ac.createMediaStreamSource(s);
     mnode = ac.createScriptProcessor(2048, 1, 1);
     msrc.connect(mnode);
