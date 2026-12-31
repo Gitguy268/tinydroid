@@ -1,0 +1,109 @@
+# Tests the Mac version and builds its two packages. A tag publishes them:
+#   git tag mac-v0.11.5-1 && git push origin mac-v0.11.5-1      (the version in host/Cargo.toml, and which package of it this is)
+name: mac
+on:
+  push: { branches: [mac], tags: ['mac-v*'] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "mac-${{ github.ref }}", cancel-in-progress: "${{ github.ref_type != 'tag' }}" }
+
+jobs:
+  # Android, on Linux: these computers are virtual ones, and a device starts only on those with Linux there (host/src/real.rs). So what the first start makes is made here, too, as tools/dist.sh does it
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: { CARGO_INCREMENTAL: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: A="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"; $A update -q && $A install -yq clang lld openjdk-17-jdk-headless e2fsprogs zip ffmpeg adb
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: android
+        with:
+          path: |
+            image
+            ~/tinydroid-tools
+          key: mac-android-${{ hashFiles('tools/mkimage.py', 'tools/dev/sysroot.py', 'tools/dev/setup.sh', 'tools/start.used') }}
+      - if: steps.android.outputs.cache-hit != 'true'
+        run: bash tools/dev/setup.sh -y
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac-linux-${{ hashFiles('Cargo.lock') }}-
+      - run: bash tools/dev/java.sh
+      - run: cargo build --profile quick -p tinydroid
+      - run: bash tests/all.sh lang suite
+      - if: failure()
+        run: grep -a FAILED target/tests/*.log; tail -n 40 target/tests/*.log
+      - run: |
+          . tools/dev/env.sh; bash tests/apk.sh tests/hear target/hear.apk; python3 tests/mic.py target/quick/tinydroid image target/hear.apk
+      - name: the package of the image, with the index of its classes and the notices
+        run: |
+          mkdir out; bash tools/licences.sh image out; python3 -B tools/mkimage.py --world image
+          target/quick/tinydroid --sys image --data try --no-adb --script "wait 12000" > log 2>&1 || { tail -5 log; exit 1; }
+          for x in classes facts; do rm -f image/system/framework/$x-*.idx; cp "$(ls -S try/data/cache/$x-*.idx | head -1)" image/system/framework/; done
+          tar -cJf out/image.tar.xz image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: image, path: out, retention-days: 3, if-no-files-found: error, compression-level: 0 }
+
+  test:
+    name: test (${{ matrix.on }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { on: [ macos-15, macos-15-intel ] } }
+    env: { CARGO_INCREMENTAL: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - run: cargo test --locked --profile quick -p tinydroid-core -p tinydroid
+      - run: xcrun swiftc -O -target "$(uname -m)-apple-macos12.0" host/mac/Tinydroid.swift -o target/Tinydroid && target/Tinydroid --test
+
+  # the Mac version changes files that the others share
+  others:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup target add x86_64-pc-windows-gnu wasm32-unknown-unknown && pip install --quiet --require-hashes -r tools/dev/zig.txt
+      - run: cargo zigbuild --profile quick -p tinydroid --no-default-features --target x86_64-pc-windows-gnu
+      - run: cargo build --profile quick -p tinydroid-web --target wasm32-unknown-unknown
+
+  app:
+    needs: image
+    name: app (${{ matrix.arch }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { include: [ { on: macos-15, arch: arm64 }, { on: macos-15-intel, arch: x86_64 } ] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with: { name: image, path: in }
+      - run: tar -xJf in/image.tar.xz && bash tools/dist-mac.sh image "out/Tinydroid-$(sed -n 's/^version = "\(.*\)"/\1/p' host/Cargo.toml | head -1)-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "app-${{ matrix.arch }}", path: "out/*.dmg", retention-days: 14, if-no-files-found: error, compression-level: 0 }
+
+  publish:
+    if: ${{ github.ref_type == 'tag' }}
+    needs: [image, test, others, app]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ github.ref_name }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with: { path: in, merge-multiple: true }
+      - run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' host/Cargo.toml | head -1)
+          case $TAG in mac-v$V-[0-9]*) ;; *) echo "The tag has to begin with mac-v$V-"; exit 1;; esac
+          mkdir out; mv in/*.dmg in/openjdk-classes-src.tar.gz out/; cp LICENSE out/LICENSE.txt; cp NOTICE out/NOTICE.txt
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" --verify-tag --title "Tinydroid for Mac ${TAG#mac-v}" --notes-file "docs/releases/$TAG.md" out/*

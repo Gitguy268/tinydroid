@@ -7,9 +7,12 @@ cd "$(dirname "$0")/.."; I=$1; O=$2; [ -d "$I/system" ] && [ -n "$O" ] || { sed 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir "$T/dmg"; A=$T/dmg/Tinydroid.app; S=$A/Contents/Resources/image/system
 tools/app.sh "$I" "$A"
 # the class index and what is known about the methods of the platform are made on the first start, the latter in its pauses; ship them (as tools/dist.sh does), and sign again
-"$A/Contents/Helpers/tinydroid" --sys "$A/Contents/Resources/image" --data "$T/storage" --no-adb --no-stats --script "wait 12000" > "$T/log" 2>&1 || { tail -3 "$T/log"; exit 1; }
-for x in classes facts; do n=$(ls -S "$T"/storage/data/cache/$x-*.idx 2> /dev/null | head -1); [ -z "$n" ] || { rm -f "$S"/framework/$x-*.idx; cp "$n" "$S/framework/"; }; done
-mkdir -p "$S/etc/apps"; cp "$T"/storage/data/system/apps/system-app-home.apk.{txt,png} "$S/etc/apps/" 2> /dev/null || true
+# (an image that has them already keeps them: a computer that is a virtual one can only pack, because no device starts there)
+if ! ls "$S"/framework/classes-*.idx > /dev/null 2>&1; then
+    "$A/Contents/Helpers/tinydroid" --sys "$A/Contents/Resources/image" --data "$T/storage" --no-adb --no-stats --script "wait 12000" > "$T/log" 2>&1 || { tail -3 "$T/log"; exit 1; }
+    for x in classes facts; do n=$(ls -S "$T"/storage/data/cache/$x-*.idx 2> /dev/null | head -1); [ -z "$n" ] || { rm -f "$S"/framework/$x-*.idx; cp "$n" "$S/framework/"; }; done
+    mkdir -p "$S/etc/apps"; cp "$T"/storage/data/system/apps/system-app-home.apk.{txt,png} "$S/etc/apps/" 2> /dev/null || true
+fi
 codesign --force --sign - "$A"; codesign --verify --strict --deep "$A"
 ! strings -a "$A/Contents/Helpers/tinydroid" "$A/Contents/MacOS/Tinydroid" | grep -F "$HOME/" || { echo "the program names a folder of whoever has built it"; exit 1; }
 cp LICENSE "$T/dmg/LICENSE.txt"; cp NOTICE "$T/dmg/NOTICE.txt"; ln -s /Applications "$T/dmg/Applications"
