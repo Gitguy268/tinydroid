@@ -10,7 +10,7 @@ use std::rc::Rc;
 /// What a camera of this computer sees, upright: brightness, then U and V in turns
 pub struct View { w: usize, h: usize, wide: bool, px: Vec<u8> }
 #[derive(Default)]
-pub struct Lens { next: Option<View>, now: Option<View>, on: bool }
+pub struct Lens { next: Option<View>, now: Option<View>, pub on: bool }
 
 pub fn came(vm: &mut Vm, w: usize, h: usize, wide: bool, px: &[u8]) {
     if !vm.ext.fw.lens.on || w < 16 || h < 16 || w % 2 + h % 2 != 0 || px.len() != w * h * 3 / 2 { return; }

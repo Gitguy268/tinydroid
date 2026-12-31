@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The camera, with a picture in place of the world: cam.py <tinydroid> <image> <see.apk>, on a Mac. It is dark on the left and red above, 30 times a second. An app without the permission
+"""The camera, with a picture in place of the world: cam.py <tinydroid> <image> <see.apk> <another.apk>, on a Mac. It is dark on the left and red above, 30 times a second. An app without the permission
 sees nothing; one that has it sees everything upright, through the old interface and through Camera2, in portrait and on a wide screen, and what is on the screen of the camera in front is a mirror."""
 import sys, threading, time
 from window import run
@@ -7,10 +7,20 @@ from window import run
 W, H, AT = 1920, 1080, 64 << 20
 VIEW = b''.join(bytes(30 + x * 200 // W for x in range(W)) for y in range(H)) + b''.join((bytes([110, 200]) if y < H // 4 else bytes([190, 90])) * (W // 2) for y in range(H // 2))
 asked = []
+def film(w):
+    # as a camera does: a picture every 1/30 s, whether somebody wants it or not
+    t = time.time()
+    while True:
+        t += 1 / 30; time.sleep(max(0, t - time.time()))
+        if not w.next: continue
+        w.next = False; w.mem[AT:AT + len(VIEW)] = VIEW
+        try: w.send(f'cam {W} {H} 1')
+        except OSError: return
 def heard(w, t):
-    if t.startswith('camera '):
-        asked.append(t[7:])
-        if t == 'camera 1': threading.Timer(1 / 30, lambda: (w.mem.__setitem__(slice(AT, AT + len(VIEW)), VIEW), w.send(f'cam {W} {H} 1')) if asked[-1] == '1' else None).start()
+    if not t.startswith('camera '): return
+    asked.append(t[7:])
+    if not hasattr(w, 'next'): w.next = False; threading.Thread(target=film, args=[w], daemon=True).start()
+    w.next = t == 'camera 1'
 
 a, ok = sys.argv[1:4], True
 def look(grants, want, more=(), there='1', size=(360, 640)):
@@ -31,4 +41,12 @@ look('', ['0 cameras, 0 in Camera2, feature false', 'the end'], there='0')
 look('', [FIRST, 'refused', 'refused', 'the end'])
 look('android.permission.CAMERA', [x.replace('SCREEN', '360x616') for x in all_(True)], ['--size', '360x640', '--dpi', '160'])
 look('android.permission.CAMERA', [x.replace('SCREEN', '640x336') for x in all_(False)], ['--size', '640x360', '--dpi', '160'], size=(640, 360))
+# another app takes the place of one that uses the camera: nobody must go on filming
+def drop(w, t):
+    if t != 'Camera 0 is smooth': return
+    d = open(sys.argv[4], 'rb').read(); w.send(f'file {len(d)} other.apk')
+    for i in range(0, len(d), 32 << 10): w.send(d[i:i + (32 << 10)], 2)
+    w.send('done')
+asked.clear(); t = run(*a, 'See', 'android.permission.CAMERA', heard, drop, ['--gl', 'cpu'], {'TINYDROID_CAMERA': '1'}, 68 << 20, 7)
+if '1' not in asked or asked[-1] != '0': ok = False; print('FAILED: the camera stays on for the next app', t[-3:], asked[-3:])
 print('all right' if ok else 'FAILED'); sys.exit(not ok)
