@@ -20,7 +20,8 @@ for n in 16 32 128 256; do for k in 1 2; do sips -z $((n * k)) $((n * k)) websit
 iconutil -c icns "$W/Tinydroid.iconset" -o "$C/Resources/Tinydroid.icns"
 if [ -n "$I" ]; then
     # (-c: on the file system of macOS the copy shares its blocks with the original)
-    cp -cR "$I" "$C/Resources/image" 2> /dev/null || cp -R "$I" "$C/Resources/image"
+    # ("/.": the folder may be a link to where it is)
+    mkdir "$C/Resources/image"; cp -cR "$I/." "$C/Resources/image" 2> /dev/null || cp -R "$I/." "$C/Resources/image"
     # what belongs to this very version, if it has been built (tools/dev/java.sh)
     D=$C/Resources/image/system; for p in tinydroid.dex:framework home.apk:app; do [ ! -f "target/${p%:*}" ] || { mkdir -p "$D/${p#*:}"; cp "target/${p%:*}" "$D/${p#*:}/"; }; done
     # a signature takes no links that begin at the root: they become relative ones to the same place
