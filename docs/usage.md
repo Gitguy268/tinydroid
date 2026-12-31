@@ -58,9 +58,9 @@ With `--serve`, apps have no network unless you say `--net`.
 
 ## macOS
 
-There is no package yet, [build the app](building.md#on-macos). It needs macOS 12 or newer.
+It needs macOS 12 or newer. `brew install --cask gitguy268/tap/tinydroid` installs it, or take the `.dmg` from [Releases](https://github.com/Gitguy268/tinydroid/releases), `arm64` for Apple silicon and `x86_64` for Intel, or [build it](building.md#on-macos).
 
-From a `.dmg` that somebody has made with `tools/dist-mac.sh`, drag Tinydroid to Applications. It is not signed with a certificate of Apple, so macOS refuses to open it the first time. If you trust where you have it from, allow it in System Settings > Privacy & Security > Open Anyway.
+Drag Tinydroid from the `.dmg` to Applications. It is not signed with a certificate of Apple, so macOS refuses to open it the first time. If you trust where you have it from, allow it in System Settings > Privacy & Security > Open Anyway.
 
 Drag an `.apk`, `.xapk`, `.apks`, `.apkm` or `.apk+` into the window to install and open it, or choose it with Command-O. Other files go to the Download folder of the device. Escape, Command-[ or a click with the right button is Back, Command-1 is Home, Command-T rotates, and F10 shows the frames per second. Apps may use the network. Closing the window ends the device, after the app in front has saved.
 
@@ -70,6 +70,12 @@ Apps, their data and the log are in `~/Library/Application Support/Tinydroid/sto
     open target/Tinydroid.app --args --no-adb       # adb cannot connect
 
 The page in a browser works as on Linux, with `--serve 8080`.
+
+Command with A, C, X, V and Z does in text fields what it does elsewhere, and what an app copies can be pasted on the Mac. A game controller that the Mac knows works at once.
+
+An app that wants the microphone or the camera asks you, as on a phone, and the first time macOS asks as well. Both are on only while an app uses them. The Mac's camera is there twice, as the one at the back and as the one in front, whose picture is a mirror. Sound can be recorded as AAC, but a bare `.aac` file does not play back in Tinydroid; `.m4a` and `.3gp` do. Recording video and the camera and microphone interfaces for native code (`camera2ndk`, AAudio and OpenSL input) are not there.
+
+Web pages inside apps need Chrome, Chromium, Brave or Edge on the Mac.
 
 ## Browser
 
@@ -273,7 +279,7 @@ To measure yourself, build Tinydroid and run `python3 tests/perf/memory.py`, or 
 - Keyboards and wallpapers that apps bring along are not used.
 - Programs in a terminal app: Ctrl-Z does nothing, and what is left running in the background ends with the app.
 - Native code only for arm64-v8a.
-- No camera, microphone, location, sensors, Bluetooth, NFC, USB or telephone, and no app can record the screen.
+- No location, sensors, Bluetooth, NFC, USB or telephone, and no app can record the screen. A camera and a microphone only [on a Mac](#macos).
 - Video: H.264 and H.265 with 8 bits. VP9, AV1 and others only if the app brings a decoder. The built-in player does not open MKV and WebM.
 - Sound: AAC, MP3, Ogg Vorbis, Opus, FLAC and WAV. HE-AAC plays without its high frequencies.
 - Without a graphics card OpenGL ES 1.1 to 3.0 is drawn by the processor. That is fine for 2D games and too slow for heavy 3D games. ASTC textures need a card.

@@ -4,9 +4,27 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-free%20for%20personal%20use-2747FF" alt="License: free for personal use"></a>
-  <img src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20Linux%20%C2%B7%20browser-2747FF" alt="Runs on Windows, Linux and in the browser">
+  <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20browser-2747FF" alt="Runs on macOS, Windows, Linux and in the browser">
   <img src="https://img.shields.io/badge/Android-11%20(API%2030)-2747FF" alt="Android 11, API 30">
 </p>
+
+## Tinydroid for Mac
+
+This is an unofficial fork of [zhinea/tinydroid](https://github.com/zhinea/tinydroid) with a finished Mac app. What it adds:
+
+- A package with Android and the graphics driver (ANGLE on Metal) in it. The window shares its pictures with the device and takes about 30 MB.
+- The microphone and the camera of the Mac, for each app that you allow to use them.
+- Game controllers, the shortcuts of a Mac for copying and pasting, and a picture as sharp as the monitor.
+
+Install it with Homebrew (macOS 12 or newer, Apple silicon or Intel):
+
+    brew install --cask gitguy268/tap/tinydroid
+
+Or take the `.dmg` for your Mac from [Releases](https://github.com/Gitguy268/tinydroid/releases) and drag Tinydroid to Applications. It is not signed by Apple, so macOS asks about it once: [what to do](docs/usage.md#macos). It has been used on a Mac with Apple silicon; the Intel version is built and tested by GitHub, but nobody has sat in front of it yet.
+
+This fork sends no statistics. The [licence](#license) is the same, free for noncommercial use. 43 apps were opened with it: [the list](docs/apps-mac.md). Please report what goes wrong in the Mac app [here](https://github.com/Gitguy268/tinydroid/issues), not to the original project.
+
+The rest of this page is that of the original project.
 
 > [!WARNING]
 > Tinydroid is not affiliated with any token, coin or crypto community. If anyone uses the name Tinydroid for one, it is not us. That includes the token on Solana.
@@ -41,7 +59,7 @@ Tinydroid is free for personal use and for developers who work alone, also for a
 
 and open http://localhost:8080. Versions after 0.11.5 also have a window: run `./tinydroid` and drag an APK into it. [More about it](docs/usage.md#linux)
 
-**macOS** (Apple silicon and Intel): there is no package, [build it](docs/building.md#on-macos). The result is an app with a window: drag an APK into it. [More about it](docs/usage.md#macos)
+**macOS** (Apple silicon and Intel): see [above](#tinydroid-for-mac), or [build it](docs/building.md#on-macos). [More about it](docs/usage.md#macos)
 
 **Browser**: the same runtime as WebAssembly, slower, without a JIT. See [building.md](docs/building.md).
 
@@ -81,7 +99,7 @@ Apps made with Android's own views, Jetpack Compose, Flutter, React Native, web 
 
 368 free apps from F-Droid were tried with it: 169 do what they are for, 179 start but mostly want an account, a server or a second device before they show more, and 20 do not work. [The list](docs/apps.md)
 
-Not there: camera, Bluetooth, Google Play and everything that needs it, 32-bit libraries. Heavy 3D games stutter without a graphics card. Web pages inside apps need Chrome or Chromium on the computer. [All limitations](docs/usage.md#limitations)
+Not there: Bluetooth, a camera (but on a Mac), Google Play and everything that needs it, 32-bit libraries. Heavy 3D games stutter without a graphics card. Web pages inside apps need Chrome or Chromium on the computer. [All limitations](docs/usage.md#limitations)
 
 ## Contributing
 

@@ -36,12 +36,12 @@ Google has `aapt2` and `zipalign`, which build our own apps, only for x86-64. Th
 
 ## On macOS
 
-On Apple silicon and Intel Macs, Rust and the command line tools of Xcode are enough for the program itself. The steps above that make `image/` and our apps are for Linux: do them there, or in a container, and take the folder `image` along. Then
+On Apple silicon and Intel Macs, Rust and the command line tools of Xcode are enough for the program itself. The step above that makes `image/` is for Linux: do it there, take the folder from the workflow `mac` of GitHub, or try it with GNU's tools (below). `tools/dev/java.sh`, for changes in `java/`, works on a Mac with a JDK. Then
 
     cargo build --release -p tinydroid
     ./target/release/tinydroid --serve 8080 --net --sys image
 
-For optional GPU rendering, set `TINYDROID_ANGLE_DIR` to the absolute directory containing the matching macOS builds of `libEGL.dylib` and `libGLESv2.dylib` from ANGLE. Use libraries you trust. Add `--gl gpu` to request OpenGL ES through Metal. Without the libraries the CPU draws the picture.
+The app has the graphics driver in it (`tools/angle.sh`). For the program alone, set `TINYDROID_ANGLE_DIR` to the absolute directory containing the matching macOS builds of `libEGL.dylib` and `libGLESv2.dylib` from ANGLE; `tools/angle.sh arm64 FOLDER` fetches them. Add `--gl gpu` to request OpenGL ES through Metal. Without the libraries the CPU draws the picture.
 
 For an app with a window of its own, on both kinds of Macs:
 

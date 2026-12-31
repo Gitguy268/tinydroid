@@ -27,7 +27,7 @@ licences are offered, "used under" names the one that Tinydroid makes use of.
 Part 1  Libraries in the program
 ====================================================================================================
 
-The program is the file tinydroid (Linux), the file whose name begins with tinydroid and ends with
+The program is the file tinydroid (Linux and macOS), the file whose name begins with tinydroid and ends with
 .exe (Windows), and tinydroid.wasm (browser). All libraries are used unchanged.
 
 1.1  In every version
@@ -153,6 +153,49 @@ The program is the file tinydroid (Linux), the file whose name begins with tinyd
   libunwind and compiler-rt of LLVM, https://llvm.org
       Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT of LLVM
     Licence: [Apache-2.0] with the [LLVM-exception]; older parts [MIT]
+
+
+1.4  Only in the macOS version
+------------------------------
+
+  ANGLE, https://chromium.googlesource.com/angle/angle: the files libEGL.dylib and libGLESv2.dylib,
+  unchanged but for their signature, out of Electron 43.8.8
+  (https://github.com/electron/electron/releases/tag/v43.8.8)
+      Copyright 2018 The ANGLE Project Authors.
+    Licence: [BSD-3-Clause]
+
+  These two files contain parts of
+
+  Chromium, https://www.chromium.org
+      Copyright 2015 The Chromium Authors
+    Licence: [BSD-3-Clause]
+
+  Abseil, https://abseil.io
+      Copyright The Abseil Authors
+    Licence: [Apache-2.0]
+
+  libc++, libc++abi and compiler-rt, https://llvm.org
+      Copyright (c) The LLVM Project contributors
+    Licence: [Apache-2.0] with [LLVM-exception]
+
+  astc-encoder, https://github.com/ARM-software/astc-encoder
+      Copyright Arm Limited
+    Licence: [Apache-2.0]
+
+  SPIRV-Headers, https://github.com/KhronosGroup/SPIRV-Headers
+      Copyright (c) 2015-2024 The Khronos Group Inc.
+    Licence: [MIT]
+
+  xxHash, https://github.com/Cyan4973/xxHash
+      Copyright (c) 2012-2021 Yann Collet
+    Licence: [BSD-2-Clause]
+
+  zlib, https://zlib.net
+      Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+    Licence: [Zlib]
+
+  The app for macOS (host/mac) began as the work of AR Rahman (https://github.com/zhinea/tinydroid/pull/172),
+  and the microphone as that of Nichts (https://github.com/zhinea/tinydroid/pull/257).
 
 
 ====================================================================================================

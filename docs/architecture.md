@@ -323,7 +323,7 @@ When several activities take an intent equally well, `Pm.resolveIntent` answers 
 
 - `Jobs.java` runs jobs of `JobScheduler` while their app is open. Unfinished ones are written down and go on when it is opened again. Nothing runs in the background. The same holds for alarms and for `Sync.java`, which wakes the `SyncAdapter` of an app.
 - `Accounts.java` is the account manager. It has the accounts that apps make themselves, in `data/system/app-accounts`. That file is sealed on Windows and hidden from apps (`host/src/vault.rs`).
-- Permissions are asked for once for each group (`Ask.java`). After two refusals nobody asks again; the page of the app in the settings changes them. What is granted is in `data/system/grants`. The camera and the telephone do not exist, so these are refused without a question.
+- Permissions are asked for once for each group (`Ask.java`). After two refusals nobody asks again; the page of the app in the settings changes them. What is granted is in `data/system/grants`. The telephone does not exist, and the camera only on a Mac that has one, so these are refused without a question otherwise.
 - The app runs in the same process as the services. Permissions are checked by the providers (`Table.need`); they do not protect files against an app that opens their path itself. Tinydroid is not a sandbox for malware. See "What an app can reach".
 
 ### Notifications, printing, the start of an app
@@ -332,7 +332,7 @@ When several activities take an intent equally well, `Pm.resolveIntent` answers 
 - `Paper.java` stands in for a printer. An app lays out its pages as on a phone, and they become a PDF file among the downloads.
 - `Splash.java` shows the background of an app's theme if its first picture takes more than 120 ms. Flutter apps have their logo there.
 - `Vpn.java` gives an app its VPN after one question. Nothing of other apps goes through it, because only one app runs at a time.
-- What the device does not have is said in the words that apps know: no camera and no recording of the screen (`Ask.java`), no place for widgets on the home screen (`Widgets.java`), no driver for Vulkan (`a64/pict.rs`).
+- What the device does not have is said in the words that apps know: no recording of the screen (`Ask.java`), no place for widgets on the home screen (`Widgets.java`), no driver for Vulkan (`a64/pict.rs`).
 
 ### Contacts, calendar, messages, media
 
@@ -427,5 +427,7 @@ The program for Macs has the same core and both translators. These things are di
 - **The lowest 4 GB of addresses belong to nobody.** Programs that are linked for a fixed address there, such as some that Go makes, do not start.
 - **The claim of the device** is a lock on `/dev/null` (`one.rs`), because there is no `/dev/full`.
 - **Files.** The usual file system of macOS takes `a` and `A` for the same name. An app that has both in one folder finds one of them.
-- **The window** is a program of its own in Swift (`host/mac/Tinydroid.swift`), which starts the device and talks to it through the web socket of `--serve`, on a port that is free. The pixels go through 16 MiB of memory that both have (`frame.rs`). The device ends when the window has gone, however that came about.
-- The optional ANGLE libraries provide OpenGL ES through Metal. Otherwise the core draws everything. The browser receives no addresses from the app.
+- **The window** is a program of its own in Swift (`host/mac/Tinydroid.swift`), which starts the device and talks to it through the web socket of `--serve`, on a port that is free. The pixels go through 64 MiB of memory that both have (`frame.rs`), of which only what the screen needs is ever touched. The window copies what has changed into an IOSurface, which the system shows without another copy. The device ends when the window has gone, however that came about.
+- **The microphone.** `mic 1` and `mic 0` tell the window that an app records; it sends 48 kHz mono as messages of bytes. `AudioRecord` and `MediaRecorder` (`Recorder.java`, with the AAC encoder of the system in `aac.rs`) read them. Without a microphone there is silence.
+- **The camera.** For each picture that an app is ready for, `camera 1` goes to the window. That writes one picture as NV12 behind the screen's pixels and answers `cam`. `lens.rs` cuts it to the size that the app has chosen, lying as in the sensor of a phone. `Cam1.java` is `android.hardware.Camera`, `Cam2.java` the camera service that Android's own Camera2 classes talk to, and `Shoot.java` takes a photo for an app that asks others for one. Android 11 has a bridge from Camera2 to the old interface, but it needs OpenGL surfaces that turn, so it is not used.
+- The ANGLE libraries in the app provide OpenGL ES through Metal. Otherwise the core draws everything. The browser receives no addresses from the app.

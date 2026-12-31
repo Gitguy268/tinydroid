@@ -20,7 +20,8 @@ Nothing here has a date.
 | Services that a manifest puts into a second process are not started | `java/tinydroid/Am.java` |
 | Of the other apps that an app sees, a search finds only the main activities, not what else takes an intent, and no providers | `others` in `java/tinydroid/Pm.java` |
 | Debugger (JDWP) | `core/src/adb/`, `core/src/interp.rs` |
-| Camera, microphone, location, sensors | `java/tinydroid/Services.java`, `core/src/fw/bits.rs` |
+| Camera and microphone on other systems than macOS, recording video, `camera2ndk` | `core/src/fw/lens.rs`, `java/tinydroid/Lens.java`, `host/mac/` |
+| Location, sensors | `java/tinydroid/Services.java` |
 | A decoder for AV1 and one for VP9; now only apps that bring their own can play these | `core/src/h265/` shows how one is built in |
 | HE-AAC with its high frequencies | `core/src/sound/` |
 | MKV and WebM in `MediaPlayer`; `MediaExtractor` reads them already | `java/tinydroid/Player.java`, `Mkv.java` |

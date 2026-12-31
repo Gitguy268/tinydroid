@@ -16,6 +16,8 @@ fi
 codesign --force --sign - "$A"; codesign --verify --strict --deep "$A"
 ! strings -a "$A/Contents/Helpers/tinydroid" "$A/Contents/MacOS/Tinydroid" | grep -F "$HOME/" || { echo "the program names a folder of whoever has built it"; exit 1; }
 cp LICENSE "$T/dmg/LICENSE.txt"; cp NOTICE "$T/dmg/NOTICE.txt"; ln -s /Applications "$T/dmg/Applications"
-mkdir -p "$(dirname "$O")"; rm -f "$O"; hdiutil create -quiet -volname Tinydroid -srcfolder "$T/dmg" -format ULMO "$O"; hdiutil verify -quiet "$O"
+mkdir -p "$(dirname "$O")"; rm -f "$O"; # (the system may still be reading what has just been written: "Resource busy")
+for n in 1 2 3 4; do hdiutil create -volname Tinydroid -srcfolder "$T/dmg" -format ULMO -ov "$O" && break; [ $n -lt 4 ] || exit 1; sleep 10; done
+hdiutil verify -quiet "$O"
 (cd "$(dirname "$O")" && shasum -a 256 "$(basename "$O")" | tee "$(basename "$O").sha256"); ls -la "$O"
 echo "The source code of the OpenJDK classes (openjdk-classes-src.tar.gz, tools/licences.sh) has to be offered at the same place."

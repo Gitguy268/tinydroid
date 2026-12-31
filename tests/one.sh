@@ -76,7 +76,8 @@ spaces() {
     dev n5; p=$!; up n5; n=n6; try timeout 20 unshare -Urn "$B" "${a[@]}" --data $T/n6; ok "one outside keeps away one with a network of its own" "[ $r = 3 ]" $O/n6.log; kill -9 $p; wait $p 2> /dev/null
     n=n7; try timeout 20 unshare -Urpf "$B" "${a[@]}" --data $T/n7; none "none starts with processes of its own"; n=n9; try timeout 20 unshare -UrC "$B" "${a[@]}" --data $T/n9; none "nor with groups of its own"
   else echo "no namespaces for users here: not tried"; fi
-  if timeout 10 docker info > /dev/null 2>&1; then
+  if [ "$(uname)" != Linux ]; then echo "the program is for another system than a container has: not tried"
+  elif timeout 10 docker info > /dev/null 2>&1; then
     # (an image with nothing in it, and what the program needs from this computer)
     tar c -T /dev/null | docker import - tinydroid-one > /dev/null; box() { timeout 40 docker run --rm --init -v /usr:/usr:ro -v /lib:/lib:ro -v /lib64:/lib64:ro -v "$B:/tinydroid:ro" -v "$SYS:/image:ro" "$@"; }
     n=c1; try box tinydroid-one /tinydroid --sys /image --data /d --no-adb --serve 0; none "none starts in a container"
