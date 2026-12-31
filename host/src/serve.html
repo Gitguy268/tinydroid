@@ -16,7 +16,8 @@ const say = m => ws.readyState === 1 && ws.send(m);
 let ac, heard = 0;
 const listen = () => { if (!ac) { ac = new AudioContext({ sampleRate: 48000 }); say('sound'); } if (ac.state === 'suspended') ac.resume(); };
 const hear = d => {   // 48 kHz, left and right in turn; pieces follow each other without a gap
-  if (!ac || ac.state !== 'running') return;
+  if (!ac) return;
+  if (ac.state !== 'running') { ac.resume(); return; }
   const n = d.length / 2, b = ac.createBuffer(2, n, 48000), l = b.getChannelData(0), r = b.getChannelData(1), t = ac.currentTime;
   for (let i = 0; i < n; i++) { l[i] = d[2 * i] / 32768; r[i] = d[2 * i + 1] / 32768; }
   if (heard < t + .01) heard = t + .06; else if (heard > t + .4) return;
@@ -81,6 +82,7 @@ const at = e => { const r = c.getBoundingClientRect(), k = Math.min(r.width / c.
 let tapped = [0, 0];
 const place = ([l, t, r, b]) => { if (b - t > c.height / 7) [l, t, b] = [tapped[0], tapped[1] - 20, tapped[1] + 20]; const q = c.getBoundingClientRect(), k = Math.min(q.width / c.width, q.height / c.height), s = $('t').style; s.left = q.left + (q.width - k * c.width) / 2 + l * k + 'px'; s.top = q.top + (q.height - k * c.height) / 2 + t * k + 'px'; s.height = Math.max(8, (b - t) * k) + 'px'; };
 c.onmousedown = e => { if (typing) e.preventDefault(); };
+document.addEventListener('pointerdown', listen, { passive: true });
 c.onpointerdown = e => { if (e.button) return; if (half) { $('t').blur(); $('t').focus(); } listen(); down = true; tapped = at(e).split(' ').map(Number); c.setPointerCapture(e.pointerId); say('t 0 ' + at(e)); };
 c.onpointermove = e => down && say('t 2 ' + at(e));
 c.onpointerup = e => { if (down) { down = false; say('t 1 ' + at(e)); } };
