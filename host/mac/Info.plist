@@ -13,6 +13,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>LSMultipleInstancesProhibited</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSCameraUsageDescription</key><string>Android apps that you allow to take pictures see what the camera sees, while they use it.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Android apps that you allow to record audio hear the microphone, while they record.</string>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>CFBundleDocumentTypes</key><array><dict>

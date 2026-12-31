@@ -1152,3 +1152,9 @@ Tekan tombol yang akan menjadi tombol lain.
 
 Space
 Spasi
+
+Allow {0} to take pictures and record video?
+Izinkan {0} mengambil gambar dan merekam video?
+
+Take a photo
+Ambil foto

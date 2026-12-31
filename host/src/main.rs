@@ -469,6 +469,9 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
     // the Mac app says how many pictures its monitor shows in a second
     #[cfg(target_os = "macos")]
     if let Some(n) = std::env::var("TINYDROID_HZ").ok().and_then(|v| v.parse::<u32>().ok()) { o.cfg.props.push(("tinydroid.hz".into(), n.clamp(60, 240).to_string())); }
+    // and whether this computer has a camera
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("TINYDROID_CAMERA").is_some_and(|v| v == "1") { o.cfg.props.push(("tinydroid.camera".into(), "1".into())); }
     web::home(&o.data, o.cfg.locale.split(',').next().unwrap_or(""), if o.cfg.net { o.proxy.as_deref() } else { Some("") });
     let t0 = std::time::Instant::now() - std::time::Duration::from_secs_f64(o.age);
     let sound = std::rc::Rc::new(std::cell::RefCell::new(Sound::default()));
@@ -583,7 +586,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
             one::look(&mut m);
             for e in m.events() {
                 if close.is_some() && matches!(e, Event::Home) { return done(&mut m); }
-                let to = match e { Event::Home => String::new(), Event::Open(x) => x, Event::Keyboard(b) => { w.borrow_mut().tell(&format!("keyboard {}", b as i32)); continue; } Event::Crash(s) => { eprintln!("crash: {s}"); fell(&mut m, Some((&guest, &s))); continue; } Event::Drawn(_) => { fell(&mut m, None); continue; } Event::Other(s) if ["fps ", "typing ", "full ", "caret ", "copied ", "mic "].iter().any(|k| s.starts_with(k)) || s.starts_with("url http") || s.starts_with("language ") => { w.borrow_mut().tell(&s); continue; } Event::Other(s) if s.starts_with("reveal ") => { if let Some(p) = outside(&o.data, &o.share, &s[7..]) { println!("{p}"); w.borrow_mut().tell(&format!("reveal {p}")); } continue; } Event::Other(s) if s == "pick" => { if w.borrow_mut().pick() { continue; } let t = tr!("Put the .apk file into {0}/data/app", o.data); tinydroid_core::fw::sysui::toast(&mut m.vm, &t, 5000); continue; } _ => continue };
+                let to = match e { Event::Home => String::new(), Event::Open(x) => x, Event::Keyboard(b) => { w.borrow_mut().tell(&format!("keyboard {}", b as i32)); continue; } Event::Crash(s) => { eprintln!("crash: {s}"); fell(&mut m, Some((&guest, &s))); continue; } Event::Drawn(_) => { fell(&mut m, None); continue; } Event::Other(s) if ["fps ", "typing ", "full ", "caret ", "copied ", "mic ", "camera "].iter().any(|k| s.starts_with(k)) || s.starts_with("url http") || s.starts_with("language ") => { w.borrow_mut().tell(&s); continue; } Event::Other(s) if s.starts_with("reveal ") => { if let Some(p) = outside(&o.data, &o.share, &s[7..]) { println!("{p}"); w.borrow_mut().tell(&format!("reveal {p}")); } continue; } Event::Other(s) if s == "pick" => { if w.borrow_mut().pick() { continue; } let t = tr!("Put the .apk file into {0}/data/app", o.data); tinydroid_core::fw::sysui::toast(&mut m.vm, &t, 5000); continue; } _ => continue };
                 become_(&to, "", t0.elapsed().as_secs_f64(), w.borrow_mut().keep(), &mut m, &mut adb, &mut talk);
             }
             if m.vm.exit_code.is_some() && close.is_some() { return done(&mut m); }

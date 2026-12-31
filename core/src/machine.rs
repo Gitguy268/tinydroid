@@ -419,6 +419,8 @@ impl Machine {
     pub fn kept(&mut self) -> (u32, u64, u64) { (self.keep.count, self.keep.ns, std::mem::take(&mut self.keep.peak)) }
     /// A piece of the microphone that a page sent: mono, 16-bit little-endian.
     pub fn mic(&mut self, pcm: &[u8]) { crate::fw::bits::microphone(&mut self.vm, pcm); }
+    /// What the camera sees, upright: brightness, then U and V in turns. `wide`: with the colours of BT.709
+    pub fn camera(&mut self, w: usize, h: usize, wide: bool, px: &[u8]) { crate::fw::lens::came(&mut self.vm, w, h, wide, px); }
     pub fn mic_rate(&mut self, rate: i32) { crate::fw::bits::microphone_rate(&mut self.vm, rate); }
     /// 0 down, 1 up, 2 move, 3 cancel. The hands of a person: those of a program are in robot.rs
     pub fn touch(&mut self, action: i32, x: f32, y: f32) {

@@ -2,7 +2,9 @@
 use std::{fs::OpenOptions, os::unix::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawFd}};
 use tinydroid_core::gfx::geom::IRect;
 /// Room for the biggest device, 16 million pixels. Only what is written takes memory.
-pub const SIZE: u64 = 64 << 20;
+pub const SIZE: u64 = (64 + 4) << 20;
+/// Behind the screen: what the camera sees, up to 1920 x 1080. The window writes there when it is asked, and says so.
+const SCREEN: usize = 64 << 20;
 pub struct Frame { ptr: *mut u8, len: usize }
 impl Frame {
     pub fn open() -> Option<Self> {
@@ -14,9 +16,10 @@ impl Frame {
         if ptr == libc::MAP_FAILED { return None; }
         Some(Self { ptr: ptr.cast(), len })
     }
+    pub fn camera(&self, w: usize, h: usize) -> Option<&[u8]> { let n = w.checked_mul(h)? * 3 / 2; (n > 0 && n <= self.len - SCREEN).then(|| unsafe { std::slice::from_raw_parts(self.ptr.add(SCREEN), n) }) }
     pub fn write(&mut self, (w,h): (i32,i32), part: &IRect, px: &[u8], stride: usize) -> bool {
         let short = stride < part.w().max(0) as usize * 4;
-        if w <= 0 || h <= 0 || w as u64 * h as u64 > (self.len / 4) as u64 || part.l < 0 || part.t < 0 || part.r > w || part.b > h || part.w() <= 0 || part.h() <= 0 || stride != part.w() as usize * if short { 2 } else { 4 } || px.len() != stride * part.h() as usize { return false; }
+        if w <= 0 || h <= 0 || w as u64 * h as u64 > (self.len.min(SCREEN) / 4) as u64 || part.l < 0 || part.t < 0 || part.r > w || part.b > h || part.w() <= 0 || part.h() <= 0 || stride != part.w() as usize * if short { 2 } else { 4 } || px.len() != stride * part.h() as usize { return false; }
         for (y, line) in px.chunks_exact(stride).enumerate() {
             let offset = ((part.t as usize + y) * w as usize + part.l as usize) * 4;
             let row = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(offset), part.w() as usize * 4) };

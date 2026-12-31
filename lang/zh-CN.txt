@@ -1152,3 +1152,9 @@ Press the key that is to be another one.
 
 Space
 空格
+
+Allow {0} to take pictures and record video?
+要允许“{0}”拍照和录像吗？
+
+Take a photo
+拍照

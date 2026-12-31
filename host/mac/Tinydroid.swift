@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 let packages = ["apk", "xapk", "apks", "apkm", "apk+"]
 /// As much as the biggest device has, 16 million pixels. Only what is written there takes memory
 let frameSize = 64 << 20
+/// Behind it: a picture of the camera, brightness and then the colours
+let lensSize = 4 << 20
 
 /// What Android calls a key that has no text (android.view.KeyEvent), by its place on the keyboard
 let special: [UInt16: Int] = [51: 67, 36: 66, 76: 66, 48: 61, 53: 4, 126: 19, 125: 20, 123: 21, 124: 22, 117: 112, 115: 122, 119: 123, 116: 92, 121: 93]
@@ -282,6 +284,45 @@ final class Mic {
     }
 }
 
+/// The camera, while an Android app uses it. A picture goes to the device only when that asks for the next one, so nothing is written while somebody reads.
+final class Lens: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    static var there: Bool { AVCaptureDevice.default(for: .video) != nil }
+    var say: (String) -> Void = { _ in }, denied: () -> Void = {}, shared: UnsafeMutableRawPointer?
+    private let queue = DispatchQueue(label: "camera"); private var session: AVCaptureSession?, wanted = false, asked = false
+    /// true: go on, or begin
+    func next(_ on: Bool) {
+        if !on { wanted = false; return queue.async { self.asked = false; self.session?.stopRunning(); self.session = nil } }
+        queue.async { self.asked = true }
+        if wanted { return }
+        wanted = true
+        AVCaptureDevice.requestAccess(for: .video) { ok in DispatchQueue.main.async { if !self.wanted { return }; if ok { self.queue.async { self.start() } } else { self.denied() } } }
+    }
+    private func start() {
+        guard session == nil, let d = AVCaptureDevice.default(for: .video), let i = try? AVCaptureDeviceInput(device: d) else { return }
+        let s = AVCaptureSession(), o = AVCaptureVideoDataOutput()
+        guard s.canAddInput(i), s.canAddOutput(o) else { return NSLog("the camera can't be used") }
+        s.beginConfiguration(); s.addInput(i); s.addOutput(o)
+        if let p = [AVCaptureSession.Preset.hd1920x1080, .hd1280x720, .vga640x480].first(where: s.canSetSessionPreset) { s.sessionPreset = p }
+        o.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        o.alwaysDiscardsLateVideoFrames = true; o.setSampleBufferDelegate(self, queue: queue)
+        s.commitConfiguration(); s.startRunning(); session = s
+    }
+    func captureOutput(_ o: AVCaptureOutput, didOutput b: CMSampleBuffer, from c: AVCaptureConnection) {
+        guard asked, let p = CMSampleBufferGetImageBuffer(b), let shared, let size = Lens.copy(p, to: shared) else { return }
+        asked = false
+        let m = CVBufferCopyAttachment(p, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        DispatchQueue.main.async { if self.wanted { self.say("cam \(size.0) \(size.1) \(m == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String ? 1 : 0)") } }
+    }
+    /// Without the gaps between the lines
+    static func copy(_ p: CVPixelBuffer, to: UnsafeMutableRawPointer) -> (Int, Int)? {
+        let w = CVPixelBufferGetWidth(p) & ~1, h = CVPixelBufferGetHeight(p) & ~1
+        guard CVPixelBufferGetPlaneCount(p) == 2, w > 0, h > 0, w * h * 3 / 2 <= lensSize, CVPixelBufferLockBaseAddress(p, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
+        for (k, at) in [(0, 0), (1, w * h)] { guard let from = CVPixelBufferGetBaseAddressOfPlane(p, k) else { return nil }; let row = CVPixelBufferGetBytesPerRowOfPlane(p, k); for y in 0..<(h >> k) { memcpy(to + at + y * w, from + y * row, w) } }
+        return (w, h)
+    }
+}
+
 /// The process that is the device
 final class Device {
     let process = Process(), log: URL, frame: URL
@@ -292,7 +333,7 @@ final class Device {
         log = storage.appendingPathComponent("tinydroid.log")
         frame = FileManager.default.temporaryDirectory.appendingPathComponent("tinydroid-\(UUID().uuidString)")
         let f = open(frame.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard f >= 0, ftruncate(f, off_t(frameSize)) == 0, let p = mmap(nil, frameSize, PROT_READ, MAP_SHARED, f, 0), p != MAP_FAILED else { throw CocoaError(.fileWriteUnknown) }
+        guard f >= 0, ftruncate(f, off_t(frameSize + lensSize)) == 0, let p = mmap(nil, frameSize + lensSize, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0), p != MAP_FAILED else { throw CocoaError(.fileWriteUnknown) }
         close(f)
         shared = UnsafeRawPointer(p)
         // both ends of its output go into the log, not through here: so the device can save and end in peace if this process is gone
@@ -305,6 +346,7 @@ final class Device {
         process.standardInput = FileHandle.nullDevice; process.standardOutput = out; process.standardError = out
         var e = ProcessInfo.processInfo.environment
         e["TINYDROID_FRAME"] = frame.path
+        e["TINYDROID_CAMERA"] = Lens.there ? "1" : "0"
         e["TINYDROID_HZ"] = String(NSScreen.main?.maximumFramesPerSecond ?? 60)
         // whoever starts an app in the Finder has no LANG
         if e["LC_ALL"] == nil && e["LANG"] == nil {
@@ -353,7 +395,7 @@ final class Gifts {
 }
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDelegate {
-    let screen = { let s = fitting(); return Screen(frame: NSRect(x: 0, y: 0, width: CGFloat(s.w) / s.scale, height: CGFloat(s.h) / s.scale)) }(), gifts = Gifts(), pad = Pad(), mic = Mic()
+    let screen = { let s = fitting(); return Screen(frame: NSRect(x: 0, y: 0, width: CGFloat(s.w) / s.scale, height: CGFloat(s.h) / s.scale)) }(), gifts = Gifts(), pad = Pad(), mic = Mic(), lens = Lens()
     var window: NSWindow!, device: Device?, socket: URLSessionWebSocketTask?, quitting = false, full = false
     let audio = AVAudioEngine(), player = AVAudioPlayerNode(), format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
     var queued = 0, heard = Date.distantPast
@@ -373,6 +415,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         pad.say = { [weak self] in self?.say($0) }
         pad.front = { [weak self] in self?.window.isKeyWindow == true }
         pad.start()
+        lens.say = { [weak self] in self?.say($0) }
+        lens.denied = { [weak self] in self?.tell("The app sees nothing", "Tinydroid may not use the camera. You can allow it in System Settings, under Privacy & Security, Camera.") }
         // (a file that is on its way uses the same kind of message)
         mic.give = { [weak self] d in if let s = self, !s.gifts.sending { s.socket?.send(.data(d)) { _ in } } }
         mic.denied = { [weak self] in self?.tell("The app hears nothing", "Tinydroid may not use the microphone. You can allow it in System Settings, under Privacy & Security, Microphone.") }
@@ -392,7 +436,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         }
         do { device = try Device(own.appendingPathComponent("Helpers/tinydroid"), image: image, storage: folder.appendingPathComponent("storage"), more: options()) }
         catch { tell("Tinydroid can't start", error.localizedDescription); return NSApp.terminate(nil) }
-        screen.shared = device?.shared
+        screen.shared = device?.shared; lens.shared = device?.shared.map { UnsafeMutableRawPointer(mutating: $0) + frameSize }
         device?.process.terminationHandler = { [weak self] p in DispatchQueue.main.async { self?.ended(p.terminationStatus) } }
         connect()
     }
@@ -427,7 +471,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
             guard let self, s === self.socket else { return }
             switch r {
             case .failure:
-                self.socket = nil; self.mic.want(false); self.gifts.connected = false; self.gifts.stop()
+                self.socket = nil; self.mic.want(false); self.lens.next(false); self.gifts.connected = false; self.gifts.stop()
                 return self.again(0.3)
             case .success(.data(let d)):
                 if d.count >= 4 && d[0] == 0 && d[1] == 0 { self.hear(d) } else { if !self.screen.take(d) { NSLog("a picture that makes no sense") }; self.say("ok") }
@@ -448,6 +492,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         case "caret": let n = v.split(separator: " ").compactMap { Double($0) }; if n.count == 4 { screen.caret = NSRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]) }
         case "full": if v.hasPrefix("1") != full { window.toggleFullScreen(nil) }
         case "pick": choose(nil)
+        case "camera": lens.next(v == "1")
         case "mic": mic.want(v == "1")
         case "copied": let c = NSPasteboard.general; c.clearContents(); c.setString(v, forType: .string)
         case "reveal": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: v)])
@@ -545,6 +590,10 @@ if CommandLine.arguments.contains("--test") {
     var pads: [String] = []; let pad = Pad(); pad.say = { pads.append($0) }
     pad.move(1, 0, 0); check(pads == [], "a button that was down before"); pad.move(0, 0, 0); pad.move(1, 0, 0.6); check(pads == ["k 0 800 0", "k 0 816 0"], "a button and the stick: \(pads)")
     pads = []; pad.move(0, 0, 0.4); check(pads == ["k 1 800 0"], "the stick is still up"); pad.reset(); check(pads.last == "k 1 820 0", "all of it is let go")
+    var film: CVPixelBuffer?; CVPixelBufferCreate(nil, 70, 40, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &film)
+    CVPixelBufferLockBaseAddress(film!, []); for k in 0...1 { let r = CVPixelBufferGetBytesPerRowOfPlane(film!, k); for y in 0..<(40 >> k) { memset(CVPixelBufferGetBaseAddressOfPlane(film!, k)! + y * r, Int32(k * 100 + y), r) } }; CVPixelBufferUnlockBaseAddress(film!, [])
+    let seen = Lens.copy(film!, to: m), byte = m.bindMemory(to: UInt8.self, capacity: 4200)
+    check(seen?.0 == 70 && seen?.1 == 40 && byte[69] == 0 && byte[70] == 1 && byte[2799] == 39 && byte[2800] == 100 && byte[4199] == 119, "a picture of the camera")
     let cd = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!, tone = AVAudioPCMBuffer(pcmFormat: cd, frameCapacity: 4410)!; tone.frameLength = 4410
     for c in 0...1 { for i in 0..<4410 { tone.floatChannelData![c][i] = 0.5 } }
     let heard = Mic.convert(tone, AVAudioConverter(from: cd, to: Mic.format)!) ?? Data(), mid = heard.withUnsafeBytes { $0.count > 6000 ? Int($0.load(fromByteOffset: 4000, as: Int16.self)) : 0 }

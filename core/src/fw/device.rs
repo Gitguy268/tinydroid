@@ -22,9 +22,6 @@ pub fn register(n: &mut Nats) {
     for s in ["native_setup", "native_finalize"] { n.n(s, |_, _| Ok(0)); }
     n.class("Landroid/media/AudioPortEventHandler;");
     for s in ["native_setup", "native_finalize"] { n.n(s, |_, _| Ok(0)); }
-    n.class("Landroid/hardware/Camera;");
-    n.n("getNumberOfCameras", |_, _| Ok(0));
-    n.n("_getCameraInfo", |_, _| err("Ljava/lang/RuntimeException;", "Fail to get camera info"));
     // the microphone (java/tinydroid/Recorder.java), and no pictures
     n.class("Landroid/media/MediaRecorder;");
     for s in ["native_init", "setVideoEncoder", "setVideoSize", "setVideoFrameRate", "setMaxDuration", "setMaxFileSize", "setPrivacySensitive", "isPrivacySensitive"] { n.n(s, |_, _| Ok(0)); }

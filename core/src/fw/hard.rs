@@ -17,6 +17,7 @@ const RGB565: i32 = 4;
 const BLOB: i32 = 0x21;
 const PRIVATE: i32 = 0x22;
 pub const YUV: i32 = 0x23;
+const JPEG: i32 = 256;
 
 /// Native code holds one by its address and counts who does (`acquire` and `release` of AHardwareBuffer are those of Rc).
 pub struct Hard { pub b: Rc<Bmp>, pub fmt: i32, pub usage: u64, copy: RefCell<Vec<u8>> }
@@ -58,6 +59,7 @@ fn java(vm: &mut Vm, h: Rc<Hard>) -> NRes { let c = vm.boot("Landroid/hardware/H
 /// What waits for an ImageReader. `out`: how many the app has; `weak`: the reader for its events; `seen`: when it was here last
 pub struct Line { fmt: i32, max: u32, usage: u64, out: u32, q: VecDeque<(Rc<Bmp>, i64)>, pub weak: u32, seen: u64 }
 impl Line {
+    pub fn fmt(&self) -> i32 { self.fmt }
     fn room(&self) -> usize { self.max.clamp(1, 3) as usize + 1 }
     /// Whoever fills it waits for whoever empties it, as long as somebody still comes to do that.
     pub fn full(&self, now: u64) -> bool { self.q.len() >= self.room() && now < self.seen + 500_000_000 }
@@ -87,6 +89,8 @@ fn planes(i: &mut Img) -> Vec<(u64, usize, usize, usize)> {
     let n = match i.fmt { RGB => 3, RGB565 => 2, _ => 4 };
     let (w, h) = (i.b.w as usize, i.b.h as usize);
     let p = i.b.px.borrow();
+    // a file: it has neither lines nor pixels
+    if i.fmt == JPEG { return vec![(p.as_ptr() as u64, if i.b.fmt == Fmt::A8 { p.len() } else { 0 }, 0, 0)]; }
     let same = !p.is_empty() && i.b.fmt == match i.fmt { RGB565 => Fmt::Rgb565, RGB => Fmt::A8, _ => Fmt::Rgba };
     if !same && i.copy.is_empty() { i.copy = pixels(&i.b, i.fmt); }
     vec![(if same { p.as_ptr() } else { i.copy.as_ptr() } as u64, w * h * n, w * n, n)]
