@@ -11,7 +11,7 @@ rm -rf "$A"; mkdir -p "$C/MacOS" "$C/Helpers" "$C/Resources" "$C/Frameworks"
 xcrun swiftc -O -target "$(uname -m)-apple-macos$MACOSX_DEPLOYMENT_TARGET" host/mac/Tinydroid.swift -o "$C/MacOS/Tinydroid"
 "$C/MacOS/Tinydroid" --test > /dev/null
 # the graphics card
-tools/angle.sh "$(uname -m)" "$C/Frameworks"
+bash tools/angle.sh "$(uname -m)" "$C/Frameworks"
 # (not beside the other one: for the file system of a Mac they have the same name)
 cp target/release/tinydroid "$C/Helpers/"; cp LICENSE NOTICE "$C/Resources/"
 sed "s/VERSION/$(sed -n 's/^version = "\(.*\)"/\1/p' host/Cargo.toml | head -1)/" host/mac/Info.plist > "$C/Info.plist"; plutil -lint -s "$C/Info.plist"
