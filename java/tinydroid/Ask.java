@@ -75,6 +75,8 @@ public final class Ask extends Activity {
         if (names != null) for (Group g : GROUPS) for (String n : names) if (g.of(n) && Pm.get().app.requestedPermissions.contains(n) && !Pm.granted.contains(n)) { if (g.allowed()) g.allow(); else if (g.refused() < 2) l.add(g); break; }
         return l;
     }
+    /** AudioRecord asks (fw/bits.rs) */
+    static boolean hears() { return Pm.granted.contains("android.permission.RECORD_AUDIO"); }
     static boolean explain(String perm) { for (Group g : GROUPS) if (g.of(perm)) return !Pm.granted.contains(perm) && g.refused() == 1; return false; }
     static Intent answer(String[] n) { int[] r = new int[n.length]; for (int i = 0; i < n.length; i++) r[i] = Pm.get().perm(n[i], Pm.get().app.packageName); return new Intent(PERMS).putExtra(NAMES, n).putExtra(RESULTS, r); }
     /** The role that an intent wants, or null */

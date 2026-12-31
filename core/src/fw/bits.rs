@@ -101,7 +101,7 @@ pub fn register(n: &mut Nats) {
     for s in ["nativeClassInit", "nativeGetSensorAtIndex", "nativeGetDynamicSensors", "nativeIsDataInjectionEnabled", "nativeDestroyDirectChannel"] { n.n(s, |_, _| Ok(0)); }
     n.n("nativeCreate", |_, _| Ok(1));
 
-    // microphone: a page may send its PCM; otherwise a quiet room with a very low 440 Hz tone and a little noise
+    // microphone: a page may send its PCM; otherwise it is silent
     n.class("Landroid/media/AudioRecord;");
     n.n("native_get_min_buff_size", |_, a| { let b = match a.i(2) { 3 => 1, 2 => 2, 4 => 4, _ => return Ok(-2i32 as u32 as u64) }; if !(4000..=192_000).contains(&a.i(0)) { return Ok(-2i32 as u32 as u64); } Ok(((a.i(0) / 25).max(256) * a.i(1).max(1) * b) as u64) });
     n.n("native_setup", |vm, a| {
@@ -114,9 +114,15 @@ pub fn register(n: &mut Nats) {
         vm.ext.fw.mic.pos = 0;
         let sess = a.r(8);
         if sess != 0 { vm.heap.w32(sess, 8, 1); }
-        Ok(0)
+        // as on a phone: without the permission there is no recording to begin with
+        hears(vm, |_, _, r| Ok(if r.unwrap_or(0) as u32 != 0 { 0 } else { -1i32 as u32 as u64 }))
     });
-    n.n("native_start", |vm, _| { let m = &mut vm.ext.fw.mic; m.pos = 0; m.live.clear(); m.live_at = 0.; m.next = 0; m.on = true; vm.ext.fw.cmds.push("mic 1".into()); Ok(0) });
+    n.n("native_start", |vm, _| hears(vm, |vm, _, r| {
+        if r.unwrap_or(0) as u32 == 0 { return Ok(-1i32 as u32 as u64); }
+        let m = &mut vm.ext.fw.mic; m.pos = 0; m.live.clear(); m.live_at = 0.; m.next = 0; m.on = true;
+        vm.ext.fw.cmds.push("mic 1".into());
+        Ok(0)
+    }));
     n.n("native_stop", |vm, _| { if vm.ext.fw.mic.on { vm.ext.fw.mic.on = false; vm.ext.fw.cmds.push("mic 0".into()); } Ok(0) });
     for s in ["native_release", "native_finalize"] { n.n(s, |vm, _| { if vm.ext.fw.mic.on { vm.ext.fw.mic.on = false; vm.ext.fw.cmds.push("mic 0".into()); } Ok(0) }); }
     n.n("native_read_in_byte_array", |vm, a| { let n = a.i(3).max(0) as u32; let ch = vm.ext.fw.mic.channels.max(1) as usize; let bps = if vm.ext.fw.mic.fmt == 3 { 1 } else { 2 }; mic_wait(vm, n as usize / (ch * bps))?; let off = a.u(2); let buf = vm.cut(a.r(1), off, n)?; fill_mic_bytes(vm, buf); Ok(n as u64) });
@@ -125,6 +131,9 @@ pub fn register(n: &mut Nats) {
     n.n("native_read_in_direct_buffer", |vm, a| { let n = a.i(2).max(0) as usize; if n == 0 || a.r(1) == 0 { return Ok(0); } let ch = vm.ext.fw.mic.channels.max(1) as usize; let bps = if vm.ext.fw.mic.fmt == 3 { 1 } else { 2 }; mic_wait(vm, n / (ch * bps))?; let p = crate::fw::buf_at(vm, a.r(1)); let b = unsafe { std::slice::from_raw_parts_mut(p, n) }; fill_mic_bytes(vm, b); Ok(n as u64) });
     for s in ["native_get_buffer_size_in_frames", "native_set_marker_pos", "native_get_marker_pos", "native_set_pos_update_period", "native_get_pos_update_period", "native_get_timestamp", "native_setInputDevice", "native_getRoutedDeviceId", "native_enableDeviceCallback", "native_disableDeviceCallback", "native_get_active_microphones", "native_getPortId"] { n.n(s, |_, _| Ok(0)); }
 }
+
+/// May the app that runs hear the microphone? Somebody can take that back at any time (Ask.java).
+fn hears(vm: &mut Vm, then: ContFn) -> NRes { let c = vm.boot("Ltinydroid/Ask;"); let m = vm.method(c, "hears", "()Z"); Err(Trap::call(m, &[]).then(then, &[], 0)) }
 
 /// The microphone: rate and channels of the current recording, where the waveform is, and what a page sent.
 #[derive(Default)]
@@ -137,13 +146,12 @@ impl Mic {
         for c in bytes.chunks_exact(2) { self.live.push_back(i16::from_le_bytes([c[0], c[1]])); }
         while self.live.len() > 24000 { self.live.pop_front(); self.live_at = (self.live_at - 1.).max(0.); } // 500 ms
     }
-    /// The next sample: from the page if it is there and resampled, otherwise a quiet room.
+    /// The next sample: from the page if it is there and resampled, otherwise silence.
     fn sample(&mut self) -> f32 {
         let rate = if self.rate > 0 { self.rate as f64 } else { MIC_RATE as f64 };
         let in_rate = if self.in_rate > 0 { self.in_rate as f64 } else { MIC_RATE as f64 };
         let step = in_rate / rate;
         let ch = self.channels.max(1) as u64;
-        let frame = self.pos / ch;
         let first = self.pos % ch == 0;
         self.pos = self.pos.wrapping_add(1);
         if first {
@@ -173,12 +181,7 @@ impl Mic {
                     if k > 0 { let k = k.min(n); for _ in 0..k { self.live.pop_front(); } self.live_at -= k as f64; }
                 }
             }
-            if !real {
-                let t = frame as f32 / rate as f32;
-                let noise = (((frame.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) as i16) as f32 / 32768.) * 0.002;
-                let tone = (t * 440. * std::f32::consts::TAU).sin() * 0.006;
-                self.last = (tone + noise).clamp(-1., 1.);
-            }
+            if !real { self.last = 0.; }
         }
         self.last
     }
@@ -186,7 +189,7 @@ impl Mic {
 /// A piece of the microphone that a page sent: mono, 16-bit little-endian.
 pub fn microphone(vm: &mut Vm, bytes: &[u8]) { vm.ext.fw.mic.say(bytes); }
 pub fn microphone_rate(vm: &mut Vm, rate: i32) { if (4000..=192_000).contains(&rate) { vm.ext.fw.mic.in_rate = rate; } }
-/// The browser microphone if it is there; otherwise a quiet room with a very low 440 Hz tone and a little noise.
+/// The browser microphone if it is there; otherwise silence.
 pub fn mic_float(vm: &mut Vm) -> f32 { vm.ext.fw.mic.sample() }
 /// Wait until the app has asked for as many frames as a real microphone would have taken by now.
 fn mic_wait(vm: &mut Vm, frames: usize) -> Result<(), Trap> {
@@ -219,8 +222,7 @@ mod tests {
     #[test]
     fn microphone_comes_from_the_page_or_falls_back() {
         let mut m = Mic::default();
-        assert_eq!(m.sample(), 0.);
-        assert!(m.sample() != 0. && m.sample().abs() <= 0.01);
+        assert!((0..1000).all(|_| m.sample() == 0.));
         // what a page sends is heard, also as stereo and at another rate
         let mut m = Mic { rate: 48000, channels: 1, ..Default::default() };
         m.say(&pcm(&[16384; 100]));

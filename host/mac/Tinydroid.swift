@@ -251,6 +251,37 @@ func size(high: CGFloat) -> (Int, Int, Int) { [(1440, 2560, 640), (1080, 1920, 4
 /// The size for the monitor that the window opens on, and how many pixels a point has there
 func fitting() -> (w: Int, h: Int, dpi: Int, scale: CGFloat) { let on = NSScreen.main, k = on?.backingScaleFactor ?? 1, s = size(high: ((on?.visibleFrame.height ?? 800) - 40) * k); return (s.0, s.1, s.2, k) }
 
+/// The microphone, as 48 kHz mono in 16 bits, while an Android app records. macOS asks once whether Tinydroid may, and Tinydroid asks for each app.
+final class Mic {
+    var give: (Data) -> Void = { _ in }, denied: () -> Void = {}
+    private var engine: AVAudioEngine?, wanted = false
+    static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000, channels: 1, interleaved: true)!
+    init() {
+        // another microphone was plugged in, or this one is gone
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in if let s = self, let e = s.engine, n.object as? AVAudioEngine === e { s.stop(); s.start() } }
+    }
+    func want(_ on: Bool) {
+        if on == wanted { return }
+        wanted = on
+        if !on { return stop() }
+        AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async { if ok { self.start() } else if self.wanted { self.denied() } } }
+    }
+    private func stop() { engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil }
+    private func start() {
+        guard wanted, engine == nil else { return }
+        let e = AVAudioEngine(), from = e.inputNode.outputFormat(forBus: 0)
+        guard from.sampleRate > 0, from.channelCount > 0, let c = AVAudioConverter(from: from, to: Mic.format) else { return NSLog("no microphone") }
+        e.inputNode.installTap(onBus: 0, bufferSize: 1024, format: from) { [weak self] b, _ in if let d = Mic.convert(b, c) { DispatchQueue.main.async { if self?.engine === e { self?.give(d) } } } }
+        do { try e.start(); engine = e } catch { e.inputNode.removeTap(onBus: 0); NSLog("microphone: \(error)") }
+    }
+    static func convert(_ b: AVAudioPCMBuffer, _ c: AVAudioConverter) -> Data? {
+        guard let o = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(Double(b.frameLength) * 48000 / b.format.sampleRate) + 64) else { return nil }
+        var once = false
+        c.convert(to: o, error: nil) { _, s in s.pointee = once ? .noDataNow : .haveData; defer { once = true }; return once ? nil : b }
+        return o.frameLength == 0 ? nil : Data(bytes: o.int16ChannelData![0], count: Int(o.frameLength) * 2)
+    }
+}
+
 /// The process that is the device
 final class Device {
     let process = Process(), log: URL, frame: URL
@@ -305,6 +336,7 @@ final class Gifts {
         left -= d.count
         give(d)
     }
+    var sending: Bool { file != nil }
     private func done() { file = nil; say("done"); next() }
     var connected = false
     private func next() {
@@ -321,7 +353,7 @@ final class Gifts {
 }
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDelegate {
-    let screen = { let s = fitting(); return Screen(frame: NSRect(x: 0, y: 0, width: CGFloat(s.w) / s.scale, height: CGFloat(s.h) / s.scale)) }(), gifts = Gifts(), pad = Pad()
+    let screen = { let s = fitting(); return Screen(frame: NSRect(x: 0, y: 0, width: CGFloat(s.w) / s.scale, height: CGFloat(s.h) / s.scale)) }(), gifts = Gifts(), pad = Pad(), mic = Mic()
     var window: NSWindow!, device: Device?, socket: URLSessionWebSocketTask?, quitting = false, full = false
     let audio = AVAudioEngine(), player = AVAudioPlayerNode(), format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
     var queued = 0, heard = Date.distantPast
@@ -341,6 +373,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         pad.say = { [weak self] in self?.say($0) }
         pad.front = { [weak self] in self?.window.isKeyWindow == true }
         pad.start()
+        // (a file that is on its way uses the same kind of message)
+        mic.give = { [weak self] d in if let s = self, !s.gifts.sending { s.socket?.send(.data(d)) { _ in } } }
+        mic.denied = { [weak self] in self?.tell("The app hears nothing", "Tinydroid may not use the microphone. You can allow it in System Settings, under Privacy & Security, Microphone.") }
         audio.attach(player); audio.connect(player, to: audio.mainMixerNode, format: format)
         NSApp.activate(ignoringOtherApps: true)
         start()
@@ -392,7 +427,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
             guard let self, s === self.socket else { return }
             switch r {
             case .failure:
-                self.socket = nil; self.gifts.connected = false; self.gifts.stop()
+                self.socket = nil; self.mic.want(false); self.gifts.connected = false; self.gifts.stop()
                 return self.again(0.3)
             case .success(.data(let d)):
                 if d.count >= 4 && d[0] == 0 && d[1] == 0 { self.hear(d) } else { if !self.screen.take(d) { NSLog("a picture that makes no sense") }; self.say("ok") }
@@ -413,6 +448,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, URLSessionDe
         case "caret": let n = v.split(separator: " ").compactMap { Double($0) }; if n.count == 4 { screen.caret = NSRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]) }
         case "full": if v.hasPrefix("1") != full { window.toggleFullScreen(nil) }
         case "pick": choose(nil)
+        case "mic": mic.want(v == "1")
         case "copied": let c = NSPasteboard.general; c.clearContents(); c.setString(v, forType: .string)
         case "reveal": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: v)])
         case "url": if let u = URL(string: v), ["http", "https"].contains(u.scheme?.lowercased()), ask("An app wants to open this page in the browser", String(v.prefix(300)), "Open") { NSWorkspace.shared.open(u) }
@@ -509,6 +545,10 @@ if CommandLine.arguments.contains("--test") {
     var pads: [String] = []; let pad = Pad(); pad.say = { pads.append($0) }
     pad.move(1, 0, 0); check(pads == [], "a button that was down before"); pad.move(0, 0, 0); pad.move(1, 0, 0.6); check(pads == ["k 0 800 0", "k 0 816 0"], "a button and the stick: \(pads)")
     pads = []; pad.move(0, 0, 0.4); check(pads == ["k 1 800 0"], "the stick is still up"); pad.reset(); check(pads.last == "k 1 820 0", "all of it is let go")
+    let cd = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!, tone = AVAudioPCMBuffer(pcmFormat: cd, frameCapacity: 4410)!; tone.frameLength = 4410
+    for c in 0...1 { for i in 0..<4410 { tone.floatChannelData![c][i] = 0.5 } }
+    let heard = Mic.convert(tone, AVAudioConverter(from: cd, to: Mic.format)!) ?? Data(), mid = heard.withUnsafeBytes { $0.count > 6000 ? Int($0.load(fromByteOffset: 4000, as: Int16.self)) : 0 }
+    check((3900...4900).contains(heard.count / 2) && abs(mid - 16384) < 700, "the microphone at 48 kHz: \(heard.count / 2) samples, \(mid)")
     check(size(high: 2000) == (1080, 1920, 480) && size(high: 100) == (360, 640, 160), "how big the device is")
     check(port(in: "a\nhttp://localhost:80/\nhttp://localhost:4711/\nb") == 4711 && port(in: "http://localhost:47") == nil && port(in: "") == nil, "the port")
     check(keyCode(0, "a", writing: false) == 29 && keyCode(0, "a", writing: true) == nil && keyCode(36, "\r", writing: true) == 66 && keyCode(29, "à", writing: false) == 7 && keyCode(0, "ф", writing: false) == nil, "keys")

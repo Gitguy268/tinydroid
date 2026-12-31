@@ -13,6 +13,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>LSMultipleInstancesProhibited</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>Android apps that you allow to record audio hear the microphone, while they record.</string>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>CFBundleDocumentTypes</key><array><dict>
 		<key>CFBundleTypeName</key><string>Android app</string>

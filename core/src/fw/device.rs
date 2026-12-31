@@ -25,11 +25,24 @@ pub fn register(n: &mut Nats) {
     n.class("Landroid/hardware/Camera;");
     n.n("getNumberOfCameras", |_, _| Ok(0));
     n.n("_getCameraInfo", |_, _| err("Ljava/lang/RuntimeException;", "Fail to get camera info"));
-    // nothing to record with either: it can be set up, but does not begin
+    // the microphone (java/tinydroid/Recorder.java), and no pictures
     n.class("Landroid/media/MediaRecorder;");
-    for s in ["native_init", "native_setup", "native_reset", "native_finalize", "release", "setParameter", "setAudioSource", "setVideoSource", "setOutputFormat", "setAudioEncoder", "setVideoEncoder", "setVideoSize", "setVideoFrameRate", "setMaxDuration", "setMaxFileSize", "_setOutputFile", "getMaxAmplitude", "setPrivacySensitive", "isPrivacySensitive"] { n.n(s, |_, _| Ok(0)); }
-    n.n("_prepare", |_, _| err("Ljava/io/IOException;", "prepare failed."));
-    for s in ["start", "stop", "pause", "resume", "getSurface"] { n.n(s, |_, _| err("Ljava/lang/IllegalStateException;", "nothing is being recorded")); }
+    for s in ["native_init", "setVideoEncoder", "setVideoSize", "setVideoFrameRate", "setMaxDuration", "setMaxFileSize", "setPrivacySensitive", "isPrivacySensitive"] { n.n(s, |_, _| Ok(0)); }
+    for s in ["native_setup", "native_reset", "native_finalize", "release", "setParameter", "setAudioSource", "setVideoSource", "setOutputFormat", "setAudioEncoder", "_setOutputFile", "getMaxAmplitude", "_prepare", "start", "stop", "pause", "resume"] { n.n(s, |vm, a| super::codec::ours(vm, a, "Ltinydroid/Recorder;")); }
+    n.n("getSurface", |_, _| err("Ljava/lang/IllegalStateException;", "nothing is being recorded"));
+    n.class("Ltinydroid/Recorder;");
+    n.n("encoder", |vm, a| Ok(vm.host.aac(a.u(0), a.u(1), a.u(2)).map_or(0, crate::handle)));
+    n.n("encode", |vm, a| {
+        let e = unsafe { &mut *(a.j(0) as usize as *mut Aac) };
+        let n = a.u(3).min(vm.heap.len(a.r(2)));
+        let pcm: Vec<i16> = vm.cut(a.r(2), 0, n * 2)?.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let mut l = e(&pcm);
+        l.truncate(vm.heap.len(a.r(4)) as usize - 1);
+        vm.heap.w32(a.r(4), 8, l.len() as u32);
+        for (i, p) in l.iter().enumerate() { vm.heap.w32(a.r(4), 12 + i as u32 * 4, p.len() as u32); }
+        Ok(vm.arr_bytes(&l.concat()) as u64)
+    });
+    n.n("close", |_, a| { if a.j(0) != 0 { unsafe { drop(Box::from_raw(a.j(0) as usize as *mut Aac)) } } Ok(0) });
     // no way to play what is locked: apps hear of no scheme, and those that want one all the same are told so
     n.class("Landroid/media/MediaDrm;");
     for s in ["native_init", "native_release", "isCryptoSchemeSupportedNative"] { n.n(s, |_, _| Ok(0)); }

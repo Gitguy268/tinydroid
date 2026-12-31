@@ -292,6 +292,8 @@ pub struct Known {
 /// pixel, the first one red, or blue if `turned`.
 #[derive(Clone, Copy)]
 pub struct Sheets { pub to: *mut u8, pub last: Option<*const u8>, pub stride: usize, pub turned: bool }
+/// Takes samples, left and right in turn, and gives the packets of AAC that are done
+pub type Aac = Box<dyn FnMut(&[i16]) -> Vec<Vec<u8>>>;
 pub trait Host {
     fn now(&self) -> u64; // monotonic nanoseconds
     fn wall_ms(&self) -> i64;
@@ -348,6 +350,8 @@ pub trait Host {
     fn listening(&self) -> bool { false }
     /// 48 kHz stereo, just played.
     fn audio(&mut self, _pcm: &[i16]) {}
+    /// Something that makes AAC, for `ch` channels and about `bits` in a second (0: as it likes). None: there is nothing here that does.
+    fn aac(&mut self, _rate: u32, _ch: u32, _bits: u32) -> Option<Aac> { None }
     /// The browser of this computer shows web pages (fw/web.rs, tinydroid.WebEngine): a line that says what is wanted. False: there is none.
     fn web(&mut self, _cmd: &str) -> bool { false }
     /// The next thing it has said: the number of a page, and a message of the DevTools protocol.

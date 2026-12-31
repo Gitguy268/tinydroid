@@ -1,4 +1,5 @@
 //! What the host needs from macOS. A part of it is what it needs from Linux.
+pub mod aac;
 pub mod bell;
 #[path = "../unix/both.rs"]
 mod both;
